@@ -160,6 +160,14 @@ def _is_ps3_redump_target(platform_folder, platform) -> bool:
         return False
 
 
+def _extraction_required(is_zip_non_supported, platform_folder, platform) -> bool:
+    # PS3 Redump : déchiffrement et extraction ISO obligatoires, quel que soit le réglage
+    if _is_ps3_redump_target(platform_folder, platform):
+        return True
+    from rgsx_settings import get_auto_extract
+    return get_auto_extract() and (is_zip_non_supported or platform_folder == "bios" or platform in {"BIOS", "- BIOS by TMCTV -", "- BIOS"})
+
+
 def _postprocess_downloaded_file(dest_path: str, dest_dir: str, url: str, game_name: str, is_ps3_target: bool):
     extension = os.path.splitext(dest_path)[1].lower()
     is_vimm_source = 'vimm.net' in str(url or '').lower()
@@ -1018,6 +1026,202 @@ def _try_archive_org_alternate_urls(session, archive_alt_urls: list[str], active
                 pass
 
     return None, active_url, None
+
+
+def _get_torbox_api_key() -> str:
+    try:
+        return str(load_api_keys().get('torbox') or '').strip()
+    except Exception:
+        return str(getattr(config, 'API_KEY_TORBOX', '') or '').strip()
+
+
+def _set_history_provider(history_url: str, prefix: str | None) -> None:
+    if not isinstance(config.history, list):
+        return
+    for entry in config.history:
+        if entry.get("url") == history_url:
+            if prefix:
+                entry["provider"] = prefix
+                entry["provider_prefix"] = f"{prefix}:"
+            else:
+                entry.pop("provider", None)
+                entry.pop("provider_prefix", None)
+            _save_history_with_feedback("torbox:set_provider")
+            config.needs_redraw = True
+            break
+
+
+def _resolve_torbox_web_link(session, url: str) -> str:
+    """TorBox refuse les liens de redirection : on lui donne l'URL finale.
+
+    archive.org est un hébergeur pris en charge par TorBox : on garde l'URL canonique
+    plutôt que le serveur dn*/ia* temporaire vers lequel elle redirige.
+    """
+    if _archive_org_identifier(url):
+        return url
+    try:
+        resp = session.head(url, timeout=15, allow_redirects=True)
+        if resp.status_code < 400 and resp.url:
+            return resp.url
+    except Exception as e:
+        logger.debug(f"TorBox: résolution des redirections impossible pour {url}: {e}")
+    return url
+
+
+def _archive_org_identifier(url: str) -> str | None:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except Exception:
+        return None
+    host = (parsed.netloc or '').lower()
+    if not (host == 'archive.org' or host.endswith('.archive.org')) or '/download/' not in parsed.path:
+        return None
+    identifier = parsed.path.split('/download/', 1)[1].split('/', 1)[0]
+    return urllib.parse.unquote(identifier) or None
+
+
+def _archive_org_requires_login(url: str) -> bool:
+    identifier = _archive_org_identifier(url)
+    if not identifier:
+        return False
+    try:
+        resp = requests.get(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}/metadata", timeout=15)
+        meta = (resp.json() or {}).get('result') or {}
+    except Exception as e:
+        logger.debug(f"TorBox: metadata archive.org indisponible pour {identifier}: {e}")
+        return False
+    restricted = str(meta.get('access-restricted-item') or '').lower() == 'true'
+    collections = meta.get('collection') or []
+    if isinstance(collections, str):
+        collections = [collections]
+    return restricted or 'loggedin' in collections
+
+
+def _torrent_total_size(torrent_bytes: bytes) -> int:
+    from utils import _bdecode
+    try:
+        root, _end = _bdecode(torrent_bytes)
+        info = root.get(b"info") if isinstance(root, dict) else None
+        if not isinstance(info, dict):
+            return 0
+        files = info.get(b"files")
+        if isinstance(files, list):
+            return sum(int(f.get(b"length") or 0) for f in files if isinstance(f, dict))
+        return int(info.get(b"length") or 0)
+    except Exception:
+        return 0
+
+
+def _download_via_torbox(kind: str, source: str, dest_path: str, dest_dir: str, task_id, cancel_ev,
+                         original_history_url: str, progress_key: str, torrent_meta: dict | None = None,
+                         fallback_total_size: int = 0) -> str:
+    """Télécharge via TorBox (web download ou torrent) puis depuis le CDN TorBox.
+
+    Renvoie "done" si le fichier est en place, "canceled" si l'utilisateur a annulé,
+    "skipped" si TorBox n'est pas configuré ou a échoué (le téléchargement classique prend le relais).
+    """
+    api_key = _get_torbox_api_key()
+    if not api_key:
+        return "skipped"
+
+    import torbox
+    progress_queue_obj = progress_queues.get(task_id)
+    expected_size = int((torrent_meta or {}).get("size_bytes") or fallback_total_size or 0)
+
+    def on_status(item):
+        size = int(item.get("size") or 0) or expected_size
+        progress = float(item.get("progress") or 0)
+        if progress > 1:
+            progress /= 100.0
+        speed = float(item.get("download_speed") or 0) / (1024 * 1024)
+        if progress_queue_obj is not None:
+            progress_queue_obj.put((task_id, int(size * min(progress, 1.0)), size, speed,
+                                    int(item.get("seeds") or 0), int(item.get("peers") or 0), "torbox_remote"))
+
+    _set_history_provider(original_history_url, "TB")
+    if progress_queue_obj is not None:
+        progress_queue_obj.put((task_id, 0, expected_size, 0.0, 0, 0, "torbox_remote"))
+    try:
+        if kind == "torrent":
+            torrent_resp = requests.get(source, timeout=60, headers=qbittorrent_backend._build_torrent_headers())
+            torrent_resp.raise_for_status()
+            torrent_size = _torrent_total_size(torrent_resp.content)
+            if torrent_size > torbox.MAX_PLAN_DOWNLOAD_BYTES:
+                raise torbox.TorBoxError(
+                    f"TB: torrent is {_format_size(torrent_size)} in total; TorBox adds whole torrents and its largest plan allows {_format_size(torbox.MAX_PLAN_DOWNLOAD_BYTES)}",
+                    "DOWNLOAD_TOO_LARGE",
+                )
+            relative_path = str((torrent_meta or {}).get("relative_path") or "")
+            resolved = torbox.resolve_torrent(
+                torrent_resp.content, api_key,
+                relative_path=relative_path,
+                size_bytes=expected_size,
+                name=os.path.splitext(os.path.basename(relative_path) or os.path.basename(dest_path))[0],
+                cancel_event=cancel_ev,
+                status_callback=on_status,
+            )
+        else:
+            if _archive_org_requires_login(source):
+                raise torbox.TorBoxError("TB: archive.org item requires login, which TorBox does not support", "LOGIN_REQUIRED")
+            resolved = torbox.resolve_web_download(source, api_key, cancel_event=cancel_ev, status_callback=on_status)
+
+        logger.info(f"TorBox: fichier prêt, téléchargement depuis le CDN TorBox ({resolved.get('name')})")
+        total_hint = int(resolved.get("size") or 0) or expected_size
+        has_space, low_space_message = _ensure_sufficient_disk_space(dest_dir, total_hint)
+        if not has_space:
+            raise InsufficientDiskSpaceError(low_space_message)
+        if progress_key in config.download_progress:
+            config.download_progress[progress_key]["status"] = "Downloading"
+        with requests.get(resolved["url"], stream=True, timeout=(30, 120), allow_redirects=True) as response:
+            response.raise_for_status()
+            try:
+                transfer = _stream_response_to_path(response, dest_path, task_id, cancel_ev, progress_queue_obj, fallback_total_size=total_hint)
+            except PermissionError:
+                raise
+            except Exception:
+                _safe_remove_file(dest_path)
+                raise
+        if transfer["download_canceled"]:
+            return "canceled"
+        downloaded = int(transfer["downloaded"])
+        total_size = int(transfer["total_size"])
+        if downloaded <= 0 or (total_size > 0 and downloaded < total_size) or not _matches_expected_archive_signature(dest_path):
+            _safe_remove_file(dest_path)
+            raise torbox.TorBoxError(f"TB: Incomplete or invalid file from CDN ({downloaded}/{total_size} bytes)")
+        if isinstance(config.history, list):
+            for entry in config.history:
+                if entry.get("url") == original_history_url:
+                    entry["total_size"] = total_size or downloaded
+                    _save_history_with_feedback("torbox:total_size")
+                    break
+        logger.info(f"Téléchargement via TorBox terminé: {dest_path}")
+        return "done"
+    except torbox.TorBoxCanceled:
+        return "canceled"
+    except InsufficientDiskSpaceError:
+        raise
+    except Exception as e:
+        if cancel_ev is not None and cancel_ev.is_set():
+            return "canceled"
+        logger.warning(f"TorBox indisponible pour {original_history_url}, téléchargement classique: {e}")
+        _set_history_provider(original_history_url, None)
+        reason = str(e)
+        if reason.startswith("TB: "):
+            reason = reason[4:]
+        fallback = "qBittorrent" if kind == "torrent" else "direct download"
+        try:
+            show_toast(f"TorBox skipped: {reason}. Using {fallback}.", 6000)
+        except Exception:
+            pass
+        if isinstance(config.history, list):
+            for entry in config.history:
+                if entry.get("url") == original_history_url:
+                    entry["torbox_skipped_reason"] = reason
+                    _save_history_with_feedback("torbox:skipped")
+                    break
+        if progress_queue_obj is not None:
+            progress_queue_obj.put((task_id, 0, expected_size, 0.0, 0, 0, "connecting"))
+        return "skipped"
 
 
 def _is_lolroms_url(url: str | None) -> bool:
@@ -1947,17 +2151,18 @@ def download_1fichier_free_mode(url, dest_dir, session, log_callback=None, progr
                 logger.debug(f"1fichier: Direct link validated via HEAD: {direct_link}")
                 break
             except Exception as he:
-                # HEAD may be blocked; try a quick GET without streaming
+                # HEAD may be blocked; try a quick GET, reading only the start: this may be the whole game
                 try:
                     logger.debug(f"1fichier: HEAD failed ({he}), trying quick GET for candidate {candidate}")
-                    rtest = session.get(candidate, allow_redirects=True, timeout=10)
-                    if rtest.status_code >= 400:
-                        logger.debug(f"1fichier: quick GET returned status {rtest.status_code} for {candidate}, skipping")
-                        continue
-                    ctype = rtest.headers.get('content-type', '')
-                    if 'text/html' in ctype.lower() or '<html' in (rtest.text or '').lower():
-                        logger.debug(f"1fichier: quick GET appears to be HTML/landing for {candidate}, skipping")
-                        continue
+                    with session.get(candidate, allow_redirects=True, timeout=10, stream=True) as rtest:
+                        if rtest.status_code >= 400:
+                            logger.debug(f"1fichier: quick GET returned status {rtest.status_code} for {candidate}, skipping")
+                            continue
+                        ctype = rtest.headers.get('content-type', '')
+                        start = next(rtest.iter_content(chunk_size=4096), b'')
+                        if 'text/html' in ctype.lower() or b'<html' in start.lower():
+                            logger.debug(f"1fichier: quick GET appears to be HTML/landing for {candidate}, skipping")
+                            continue
                     direct_link = candidate
                     logger.debug(f"1fichier: Direct link validated via quick GET: {direct_link}")
                     break
@@ -2003,11 +2208,13 @@ def download_1fichier_free_mode(url, dest_dir, session, log_callback=None, progr
             if not has_space:
                 return (False, None, low_space_message)
             
+            canceled = False
             with open(filepath, 'wb') as f:
                 downloaded = 0
                 for chunk in resp.iter_content(chunk_size=128*1024):
                     if cancel_event and cancel_event.is_set():
-                        return (False, None, _("download_canceled"))
+                        canceled = True
+                        break
                     
                     f.write(chunk)
                     downloaded += len(chunk)
@@ -2015,6 +2222,9 @@ def download_1fichier_free_mode(url, dest_dir, session, log_callback=None, progr
                     if total:
                         pct = downloaded / total * 100
                         _progress(filename, downloaded, total, pct)
+            if canceled:
+                os.remove(filepath)
+                return (False, None, _("download_canceled"))
         
         _log(_("free_mode_completed").format(filepath))
         return (True, filepath, None)
@@ -3132,6 +3342,7 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                         entry["display_name"] = get_clean_display_name(game_name, platform)
                         entry["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         entry["task_id"] = task_id
+                        entry.pop("torbox_skipped_reason", None)
                         if int(entry.get("total_size", 0) or 0) <= 0 and known_total_size > 0:
                             entry["total_size"] = known_total_size
                         break
@@ -3158,7 +3369,7 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
             
             cancel_ev = cancel_events.get(task_id)
             # Use symlink path if enabled
-            from rgsx_settings import apply_symlink_path, get_platform_custom_path, get_auto_extract
+            from rgsx_settings import apply_symlink_path, get_platform_custom_path
             
             # Vérifier si un dossier personnalisé est configuré pour cette plateforme
             custom_path = get_platform_custom_path(platform)
@@ -3201,8 +3412,6 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
 
             torrent_meta = parse_torrent_download_url(url)
             if torrent_meta is not None:
-                if _is_arm_device():
-                    raise RuntimeError("Les téléchargements torrent ne sont pas encore disponibles sur les appareils ARM pour le moment.")
                 if url not in config.download_progress:
                     config.download_progress[url] = {
                         "downloaded_size": 0,
@@ -3249,24 +3458,37 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                 if not has_space:
                     raise InsufficientDiskSpaceError(low_space_message)
 
-                if not _should_prefer_qbittorrent_backend():
-                    raise qbittorrent_backend.BackendUnavailableError("qBittorrent introuvable, non démarré ou non disponible")
-
-                logger.info("Téléchargement torrent via qBittorrent")
-                success, message = qbittorrent_backend.download_torrent_via_qbittorrent(
-                    torrent_meta,
-                    dest_dir,
-                    dest_path,
-                    task_id,
-                    cancel_ev,
-                    progress_queues[task_id],
-                    original_history_url,
-                    pause_ev=pause_events.setdefault(task_id, threading.Event()),
+                torbox_status = _download_via_torbox(
+                    "torrent", str(torrent_meta.get("source_url") or ""), dest_path, dest_dir, task_id, cancel_ev,
+                    original_history_url, url, torrent_meta=torrent_meta,
                 )
-                result[0] = success
-                result[1] = message
+                if torbox_status == "canceled":
+                    try:
+                        notify_download_finished()
+                    except Exception:
+                        pass
+                    return
+                if torbox_status != "done":
+                    if _is_arm_device():
+                        raise RuntimeError("Les téléchargements torrent ne sont pas encore disponibles sur les appareils ARM pour le moment.")
+                    if not _should_prefer_qbittorrent_backend():
+                        raise qbittorrent_backend.BackendUnavailableError("qBittorrent introuvable, non démarré ou non disponible")
 
-                if success and os.path.exists(dest_path):
+                    logger.info("Téléchargement torrent via qBittorrent")
+                    success, message = qbittorrent_backend.download_torrent_via_qbittorrent(
+                        torrent_meta,
+                        dest_dir,
+                        dest_path,
+                        task_id,
+                        cancel_ev,
+                        progress_queues[task_id],
+                        original_history_url,
+                        pause_ev=pause_events.setdefault(task_id, threading.Event()),
+                    )
+                    result[0] = success
+                    result[1] = message
+
+                if (torbox_status == "done" or result[0]) and os.path.exists(dest_path):
                     try_chmod(dest_path, 0o644)
                 logger.debug(f"Téléchargement torrent terminé: {dest_path}")
             else:
@@ -3346,6 +3568,7 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                 
                 # Vérifier si le fichier existe déjà (exact ou avec autre extension)
                 file_found = False
+                verify_existing_size = False
                 if os.path.exists(dest_path):
                     logger.info(f"Le fichier {dest_path} existe déjà, vérification de la taille...")
                     
@@ -3409,14 +3632,17 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             with urls_lock:
                                 urls_in_progress.discard(original_history_url)
                             return
-                    elif is_zip_non_supported and get_auto_extract() and os.path.splitext(dest_path)[1].lower() in ('.zip', '.7z', '.rar'):
-                        # Archive qui aurait dû être extraite puis supprimée : reste d'une extraction ratée, on télécharge à nouveau
+                    elif _extraction_required(is_zip_non_supported, platform_folder, platform) and os.path.splitext(dest_path)[1].lower() in ('.zip', '.7z', '.rar'):
+                        # Archive qui aurait dû être extraite puis supprimée: c'est un reste d'un échec, on télécharge à nouveau
                         logger.info(f"Le fichier {dest_path} existe mais n'a pas été extrait, nouveau téléchargement")
                     elif os.path.splitext(dest_path)[1].lower() == '.iso' and _is_ps3_redump_target(platform_folder, platform):
                         # L'ISO PS3 est supprimé après conversion : s'il est là, la conversion n'a pas abouti
                         logger.info(f"L'ISO {dest_path} existe mais n'a pas été converti, nouveau téléchargement")
+                    elif remote_size is None:
+                        # Certaines sources refusent HEAD : la taille locale est comparée à celle de la réponse GET
+                        verify_existing_size = True
                     else:
-                        # Les tailles correspondent ou on ne peut pas vérifier, considérer comme déjà téléchargé
+                        # Les tailles correspondent, considérer comme déjà téléchargé
                         logger.info(f"Le fichier {dest_path} existe déjà et la taille est correcte, téléchargement ignoré")
                         result[0] = True
                         result[1] = _("network_download_ok").format(game_name) + _("download_already_present")
@@ -3493,8 +3719,9 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                                             logger.warning(f"Taille mismatch (extension différente)! Local: {local_size}, Remote: {remote_size} - re-téléchargement")
                                             # Continuer le téléchargement normal
                                             break
-                                        elif _is_lolroms_url(url):
-                                            logger.info(f"Fichier lolroms avec extension différente non vérifiable, re-téléchargement forcé: {existing_path}")
+                                        # Un dossier est un jeu installé (.pc, .ps3...) : le remplacer effacerait ce que le joueur y a ajouté
+                                        elif (remote_size is None and not os.path.isdir(existing_path)) or _is_lolroms_url(url):
+                                            logger.info(f"Fichier avec extension différente non vérifiable, re-téléchargement forcé: {existing_path}")
                                             break
                                         else:
                                             # Les tailles correspondent, fichier complet
@@ -3531,7 +3758,32 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             logger.debug(f"Erreur lors de la vérification des fichiers existants: {e}")
             
                 external_lolroms_downloaded = False
+                downloaded_via_torbox = False
                 total_size = 0
+
+                # lolroms et vimm exigent une session navigateur / un referer que TorBox ne peut pas fournir
+                if not _is_lolroms_url(url) and 'vimm.net' not in original_history_url and url.lower().startswith(('http://', 'https://')) and _get_torbox_api_key():
+                    if url not in config.download_progress:
+                        config.download_progress[url] = {
+                            "downloaded_size": 0,
+                            "total_size": known_total_size,
+                            "status": "TorBox",
+                            "progress_percent": 0,
+                            "speed": 0,
+                            "game_name": game_name,
+                            "platform": platform
+                        }
+                    torbox_status = _download_via_torbox(
+                        "web", _resolve_torbox_web_link(session, url), dest_path, dest_dir, task_id, cancel_ev,
+                        original_history_url, url, fallback_total_size=known_total_size,
+                    )
+                    if torbox_status == "canceled":
+                        try:
+                            notify_download_finished()
+                        except Exception:
+                            pass
+                        return
+                    downloaded_via_torbox = torbox_status == "done"
 
                 if _is_lolroms_url(url):
                     if url not in config.download_progress:
@@ -3579,7 +3831,7 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             config.needs_redraw = True
                         logger.warning(f"lolroms external tool failed, fallback requests: {ext_err}")
 
-                if not external_lolroms_downloaded:
+                if not external_lolroms_downloaded and not downloaded_via_torbox:
                     download_headers = headers.copy()
                     download_headers['Accept'] = 'application/octet-stream, */*'
                     # Utiliser le referer spécial pour vimm.net si défini
@@ -3849,6 +4101,36 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             f"Vimm returned an HTML page instead of an archive (content-type={response_content_type})"
                         )
 
+                    # Une page HTML ne doit pas écraser un fichier resté sur le disque, il est peut-être complet
+                    if 'text/html' in response_content_type and os.path.exists(dest_path):
+                        raise requests.HTTPError(f"Source returned an HTML page instead of the file (content-type={response_content_type})")
+
+                    if verify_existing_size:
+                        existing_total_size = int(response.headers.get('content-length', 0) or 0)
+                        if existing_total_size and os.path.getsize(dest_path) == existing_total_size:
+                            response.close()
+                            logger.info(f"Le fichier {dest_path} existe déjà et la taille est correcte, téléchargement ignoré")
+                            result[0] = True
+                            result[1] = _("network_download_ok").format(game_name) + _("download_already_present")
+                            for entry in config.history:
+                                if entry.get("url") == original_history_url:
+                                    entry["status"] = "Download_OK"
+                                    entry["progress"] = 100
+                                    entry["message"] = result[1]
+                                    _save_history_with_feedback("download_rom:file_already_present")
+                                    break
+                            try:
+                                show_toast(result[1])
+                            except Exception as e:
+                                logger.debug(f"Impossible d'afficher le toast: {e}")
+                            with urls_lock:
+                                urls_in_progress.discard(original_history_url)
+                            try:
+                                notify_download_finished()
+                            except Exception:
+                                pass
+                            return result[0], result[1]
+
                     if url in config.download_progress:
                         config.download_progress[url]["status"] = "Downloading"
                         config.needs_redraw = True
@@ -3944,6 +4226,15 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             logger.warning(
                                 f"Archive partiellement incomplète mais acceptée malgré l'écart de taille: {reason}"
                             )
+                    # Le type annoncé seul ne suffit pas : certains hôtes servent de vrais fichiers en text/html
+                    elif (
+                        response is not None
+                        and 'html' in response.headers.get('content-type', '').lower()
+                        and archive_ext not in {'.html', '.htm'}
+                        and _looks_like_html_or_challenge(dest_path)
+                    ):
+                        _safe_remove_file(dest_path)
+                        raise requests.HTTPError(_("network_html_instead_of_game"))
 
                     if downloaded > 0 and downloaded != last_downloaded:
                         current_time = time.time()
@@ -3963,26 +4254,8 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
             try_chmod(dest_path, 0o644)
             logger.info(f"Téléchargement terminé: {dest_path}")
             
-            # Vérifier si l'extraction automatique est activée dans les paramètres
-            from rgsx_settings import get_auto_extract
-            auto_extract_enabled = get_auto_extract()
-            
-            # Forcer extraction si plateforme BIOS même si le pré-check ne l'avait pas marqué
-            force_extract = is_zip_non_supported and auto_extract_enabled
-            if not force_extract and auto_extract_enabled:
-                try:
-                    bios_like = {"BIOS", "- BIOS by TMCTV -", "- BIOS"}
-                    if platform_folder == "bios" or platform in bios_like:
-                        force_extract = True
-                        logger.debug("Extraction forcée activée pour BIOS")
-                except Exception:
-                    pass
-            
-            # Forcer extraction pour PS3 Redump (déchiffrement et extraction ISO obligatoire)
             is_ps3_target = _is_ps3_redump_target(platform_folder, platform)
-            if not force_extract and is_ps3_target:
-                force_extract = True
-                logger.debug("Extraction forcée activée pour PS3 Redump (déchiffrement ISO)")
+            force_extract = _extraction_required(is_zip_non_supported, platform_folder, platform)
 
             if force_extract:
                 logger.debug(f"Extraction automatique nécessaire pour {dest_path}")
@@ -4113,7 +4386,7 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             # Mettre à jour l'historique
                         if isinstance(config.history, list):
                             for entry in config.history:
-                                if "url" in entry and entry["url"] == original_history_url and entry["status"] != "Canceled":
+                                if "url" in entry and entry["url"] == original_history_url and entry["status"] not in ("Canceled", "Extracting"):
                                     entry["progress"] = progress_percent
                                     entry["downloaded_size"] = downloaded
                                     entry["total_size"] = total_size
@@ -4425,7 +4698,16 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                 logger.error(f"Pas de permission d'écriture dans {dest_dir}")
                 raise PermissionError(f"Pas de permission d'écriture dans {dest_dir}")
 
+            def _left_before_postprocessing(path):
+                # L'archive et l'ISO PS3 sont supprimés une fois traités : s'ils sont là, le traitement n'a pas abouti
+                from rgsx_settings import get_auto_extract as auto_extract
+                extension = os.path.splitext(path)[1].lower()
+                if not auto_extract():
+                    return False
+                return (is_zip_non_supported and extension in ('.zip', '.7z', '.rar')) or (extension == '.iso' and _is_ps3_redump_target(platform_folder, platform))
+
             final_url = None
+            verify_existing_size = False
             filename = game_name
             onefichier_error_message = None
             provider_download_session = requests.Session()
@@ -4540,6 +4822,8 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                                         result[0] = False
                                         result[1] = f"Erreur suppression fichier incomplet: {str(e)}"
                                         return
+                                elif _left_before_postprocessing(dest_path):
+                                    logger.info(f"Le fichier {dest_path} existe mais n'a pas été extrait, nouveau téléchargement")
                                 else:
                                     logger.info(f"Le fichier {dest_path} existe déjà et la taille est correcte, téléchargement ignoré")
                                     result[0] = True
@@ -4655,7 +4939,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                         logger.debug("Requête AllDebrid link/unlock en cours")
                         response = requests.get("https://api.alldebrid.com/v4/link/unlock", params=params, timeout=30)
                         logger.debug(f"Réponse AllDebrid reçue, code: {response.status_code}")
-                        response.raise_for_status()
+                        # Les refus (clé invalide en 401, etc.) arrivent avec leur message en JSON
                         ad_json = response.json()
                         if ad_json.get('status') == 'success':
                             data = ad_json.get('data', {})
@@ -4667,6 +4951,9 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                                 _set_provider_in_history(provider_used)
                         else:
                             logger.warning(f"AllDebrid status != success: {ad_json}")
+                            ad_error = ad_json.get('error')
+                            result[0] = False
+                            result[1] = f"AD: {(ad_error.get('message') if isinstance(ad_error, dict) else None) or ad_json.get('status')}"
                     except Exception as e:
                         logger.error(f"Erreur AllDebrid fallback: {e}")
                 # Tentative Debrid-Link si pas de final_url
@@ -4861,183 +5148,36 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                 # Tentative TorBox si pas de final_url
                 if not final_url and getattr(config, 'API_KEY_TORBOX', ''):
                     logger.debug("Tentative fallback TorBox (webdl/createwebdownload)")
+                    import torbox
                     try:
-                        import hashlib as _hashlib
-                        tb_key = config.API_KEY_TORBOX
-                        headers_tb = {"Authorization": f"Bearer {tb_key}"}
-
-                        TORBOX_ERROR_MAP = {
-                            "BAD_TOKEN": "TB: Invalid API key",
-                            "AUTH_ERROR": "TB: Authentication error",
-                            "NO_AUTH": "TB: No credentials provided",
-                            "PLAN_RESTRICTED_FEATURE": "TB: Plan upgrade required",
-                            "DOWNLOAD_TOO_LARGE": "TB: Download too large for plan",
-                            "MONTHLY_LIMIT": "TB: Monthly limit reached",
-                            "COOLDOWN_LIMIT": "TB: Download cooldown active",
-                            "ACTIVE_LIMIT": "TB: Max active downloads reached",
-                            "LINK_OFFLINE": "TB: Link offline or inaccessible",
-                            "ITEM_NOT_FOUND": "TB: Item not found",
-                            "NO_SERVERS_AVAILABLE_ERROR": "TB: No servers available",
-                            "DOWNLOAD_SERVER_ERROR": "TB: Download server error",
-                        }
-
-                        error_message = None
-                        error_message_raw = None
-                        tb_webdl_id = None
-
-                        # Étape 0: Vérifier le cache (lien déjà disponible instantanément)
-                        link_hash = _hashlib.md5(link.encode()).hexdigest()
+                        tb_resolved = torbox.resolve_web_download(link, config.API_KEY_TORBOX, cancel_event=cancel_events.get(task_id), timeout=300, poll_interval=3)
+                        final_url = tb_resolved["url"]
+                        filename = tb_resolved.get("name") or filename or game_name
+                        logger.debug("Débridage réussi via TorBox")
+                        provider_used = 'TB'
+                        _set_provider_in_history(provider_used)
+                    except torbox.TorBoxError as tb_e:
+                        error_message = str(tb_e)
+                        logger.warning(f"TorBox fallback échec: {error_message}")
+                        if provider_used is None:
+                            provider_used = 'TB'
+                            _set_provider_in_history(provider_used)
+                        result[0] = False
+                        result[1] = error_message
                         try:
-                            tb_cache_resp = requests.get(
-                                "https://api.torbox.app/v1/api/webdl/checkcached",
-                                params={"hash": link_hash, "format": "list"},
-                                headers=headers_tb,
-                                timeout=15
-                            )
-                            tb_cache_json = tb_cache_resp.json()
-                            if tb_cache_json.get('success') and tb_cache_json.get('data'):
-                                logger.debug("TorBox: lien trouvé en cache, téléchargement immédiat possible")
-                        except Exception as cache_e:
-                            logger.debug(f"TorBox checkcached error (non-fatal): {cache_e}")
-
-                        # Étape 1: Créer le web download
-                        tb_create_resp = requests.post(
-                            "https://api.torbox.app/v1/api/webdl/createwebdownload",
-                            data={"link": link},
-                            headers=headers_tb,
-                            timeout=30
-                        )
-                        tb_create_status = tb_create_resp.status_code
-                        raw_text_tb = None
-                        tb_create_json = None
-                        try:
-                            raw_text_tb = tb_create_resp.text
+                            if isinstance(result, list):
+                                result.append({"raw_error_torbox": tb_e.code or error_message})
                         except Exception:
                             pass
-                        try:
-                            tb_create_json = tb_create_resp.json()
-                        except Exception:
-                            tb_create_json = None
-                        logger.debug(f"Réponse TorBox createwebdownload code={tb_create_status} body_snippet={(raw_text_tb[:120] + '...') if raw_text_tb and len(raw_text_tb) > 120 else raw_text_tb}")
-
-                        if tb_create_json and isinstance(tb_create_json, dict):
-                            if tb_create_json.get('success') is True:
-                                tb_data = tb_create_json.get('data', {})
-                                if isinstance(tb_data, dict):
-                                    tb_webdl_id = tb_data.get('webdl_id') or tb_data.get('id')
-                                    tb_hash = tb_data.get('hash', '')
-                            elif tb_create_json.get('error') == 'DUPLICATE_ITEM':
-                                # Le lien a déjà été soumis, récupérer l'ID existant
-                                logger.debug("TorBox: DUPLICATE_ITEM - récupération du download existant")
-                                tb_dup_data = tb_create_json.get('data', {})
-                                if isinstance(tb_dup_data, dict):
-                                    tb_webdl_id = tb_dup_data.get('webdl_id') or tb_dup_data.get('id')
-                                if not tb_webdl_id:
-                                    # Chercher dans la liste par hash
-                                    try:
-                                        tb_find_resp = requests.get(
-                                            "https://api.torbox.app/v1/api/webdl/mylist",
-                                            headers=headers_tb,
-                                            timeout=30
-                                        )
-                                        tb_find_json = tb_find_resp.json()
-                                        if tb_find_json.get('success') and tb_find_json.get('data'):
-                                            tb_find_list = tb_find_json['data']
-                                            if isinstance(tb_find_list, list):
-                                                for item in tb_find_list:
-                                                    if item.get('hash') == link_hash or item.get('original_url') == link:
-                                                        tb_webdl_id = item.get('id')
-                                                        break
-                                    except Exception as find_e:
-                                        logger.debug(f"TorBox find existing error: {find_e}")
-                            else:
-                                tb_err_code = tb_create_json.get('error', '')
-                                error_message = TORBOX_ERROR_MAP.get(tb_err_code, f"TB: {tb_create_json.get('detail', tb_err_code)}")
-                                error_message_raw = str(tb_err_code)
-
-                        if tb_webdl_id is not None and not error_message:
-                            # Étape 2: Attendre que le téléchargement soit prêt (polling)
-                            max_wait = 120  # secondes max d'attente
-                            poll_interval = 3  # secondes entre chaque vérification
-                            start_wait = time.time()
-                            tb_ready = False
-
-                            while time.time() - start_wait < max_wait:
-                                try:
-                                    tb_list_resp = requests.get(
-                                        "https://api.torbox.app/v1/api/webdl/mylist",
-                                        params={"id": tb_webdl_id},
-                                        headers=headers_tb,
-                                        timeout=30
-                                    )
-                                    tb_list_json = tb_list_resp.json()
-                                    if tb_list_json.get('success') and tb_list_json.get('data'):
-                                        tb_item = tb_list_json['data']
-                                        if isinstance(tb_item, list):
-                                            tb_item = tb_item[0] if tb_item else {}
-                                        tb_dl_state = tb_item.get('download_state', '')
-                                        tb_dl_finished = tb_item.get('download_finished', False)
-                                        logger.debug(f"TorBox webdl status: download_state={tb_dl_state}, finished={tb_dl_finished}")
-                                        if tb_dl_state in ('cached', 'completed', 'uploading', 'done') or tb_dl_finished:
-                                            tb_ready = True
-                                            filename = tb_item.get('name') or tb_item.get('original_name') or filename or game_name
-                                            break
-                                        elif tb_dl_state in ('error', 'failed', 'stalled'):
-                                            error_message = f"TB: Download failed ({tb_dl_state})"
-                                            break
-                                except Exception as poll_e:
-                                    logger.debug(f"TorBox poll error: {poll_e}")
-                                time.sleep(poll_interval)
-
-                            if tb_ready:
-                                # Étape 3: Demander le lien de téléchargement
-                                try:
-                                    tb_dl_resp = requests.get(
-                                        "https://api.torbox.app/v1/api/webdl/requestdl",
-                                        params={"token": tb_key, "web_id": tb_webdl_id, "file_id": 0},
-                                        timeout=30
-                                    )
-                                    tb_dl_json = tb_dl_resp.json()
-                                    if tb_dl_json.get('success') and tb_dl_json.get('data'):
-                                        final_url = tb_dl_json['data']
-                                        logger.debug("Débridage réussi via TorBox")
-                                        provider_used = 'TB'
-                                        _set_provider_in_history(provider_used)
-                                    else:
-                                        tb_err = tb_dl_json.get('error', '')
-                                        error_message = TORBOX_ERROR_MAP.get(tb_err, f"TB: {tb_dl_json.get('detail', tb_err)}")
-                                        error_message_raw = str(tb_err)
-                                except Exception as dl_e:
-                                    logger.error(f"TorBox requestdl error: {dl_e}")
-                            elif not error_message:
-                                error_message = "TB: Download not ready (timeout)"
-                        elif not error_message:
-                            if tb_webdl_id is None:
-                                if tb_create_status == 403:
-                                    error_message = "TB: Authentication failed (403)"
-                                elif tb_create_status == 429:
-                                    error_message = "TB: Rate limited (429)"
-                                elif tb_create_status >= 500:
-                                    error_message = f"TB: Server error ({tb_create_status})"
-                                elif tb_create_status != 200:
-                                    error_message = f"TB: Unexpected status ({tb_create_status})"
-                                else:
-                                    error_message = "TB: No webdl_id returned"
-
-                        if not final_url and error_message:
-                            logger.warning(f"TorBox fallback échec: {error_message}")
-                            if provider_used is None:
-                                provider_used = 'TB'
-                                _set_provider_in_history(provider_used)
-                            result[0] = False
-                            result[1] = error_message
-                            try:
-                                if isinstance(result, list):
-                                    result.append({"raw_error_torbox": error_message_raw or error_message})
-                            except Exception:
-                                pass
                     except Exception as e:
                         logger.error(f"Exception TorBox fallback: {e}")
+                if not final_url and (config.API_KEY_1FICHIER or config.API_KEY_ALLDEBRID or config.API_KEY_DEBRIDLINK or config.API_KEY_REALDEBRID or config.API_KEY_TORBOX):
+                    # Une clé refusée ne doit pas basculer sans rien dire vers le mode gratuit et son attente
+                    logger.error("Aucune URL obtenue avec les clés API, mode gratuit non tenté")
+                    result[0] = False
+                    if result[1] is None:
+                        result[1] = _("network_api_error").format("No provider available") if _ else "No provider available"
+                    return
                 if not final_url:
                     # NOUVEAU: Fallback mode gratuit 1fichier si aucune clé API disponible
                     logger.warning("Aucune URL directe obtenue via API - Tentative mode gratuit 1fichier")
@@ -5113,42 +5253,27 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                         
                         if success:
                             logger.info(f"Téléchargement gratuit réussi: {filepath}")
-                            result[0] = True
-                            result[1] = _("network_download_ok").format(game_name) if _ else f"Download successful: {game_name}"
                             provider_used = 'FREE'
                             _set_provider_in_history(provider_used)
-                            
-                            # Mettre à jour l'historique
-                            if isinstance(config.history, list):
-                                for entry in config.history:
-                                    if "url" in entry and entry["url"] == url:
-                                        entry["status"] = "Completed"
-                                        entry["progress"] = 100
-                                        entry["message"] = result[1]
-                                        entry["provider"] = "FREE"
-                                        entry["provider_prefix"] = "FREE:"
-                                        _save_history_with_feedback("download_1fichier:free_success")
-                                        config.needs_redraw = True
-                                        break
-                            
-                            # Traiter le fichier (extraction si nécessaire)
-                            if not is_zip_non_supported:
-                                try:
-                                    if filepath.lower().endswith('.zip'):
-                                        logger.info(f"Extraction ZIP: {filepath}")
-                                        extract_zip(filepath, dest_dir, url)
-                                        logger.info("ZIP extrait")
-                                    elif filepath.lower().endswith('.rar'):
-                                        logger.info(f"Extraction RAR: {filepath}")
-                                        extract_rar(filepath, dest_dir, url)
-                                        logger.info("RAR extrait")
-                                    elif filepath.lower().endswith('.7z'):
-                                        logger.info(f"Extraction 7z: {filepath}")
-                                        extract_7z(filepath, dest_dir, url)
-                                        logger.info("7z extrait")
-                                except Exception as e:
-                                    logger.error(f"Erreur extraction: {e}")
-                            
+
+                            # Même règle d'extraction que pour les autres fournisseurs ; le statut final est posé par la boucle de progression
+                            from rgsx_settings import get_auto_extract
+                            is_ps3_target = _is_ps3_redump_target(platform_folder, platform)
+                            if get_auto_extract() and (is_zip_non_supported or is_ps3_target):
+                                if isinstance(config.history, list):
+                                    for entry in config.history:
+                                        if "url" in entry and entry["url"] == url and entry["status"] in ["Téléchargement", "Downloading"]:
+                                            entry["progress"] = 0
+                                            entry["status"] = "Extracting"
+                                            entry["message"] = _("network_preparing_extraction")
+                                            _save_history_with_feedback("download_1fichier:free_extracting")
+                                            config.needs_redraw = True
+                                            break
+                                result[0], result[1] = _postprocess_downloaded_file(filepath, dest_dir, url, game_name, is_ps3_target)
+                            else:
+                                try_chmod(filepath, 0o644)
+                                result[0] = True
+                                result[1] = _("network_download_ok").format(game_name)
                             return
                         else:
                             logger.error(f"Échec téléchargement gratuit: {error_msg}")
@@ -5190,6 +5315,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                 
                 # Vérifier si le fichier existe déjà (exact ou avec autre extension)
                 file_found = False
+                from rgsx_settings import get_auto_extract
                 if os.path.exists(dest_path):
                     logger.info(f"Le fichier {dest_path} existe déjà, vérification de la taille...")
                     
@@ -5215,8 +5341,14 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                             result[1] = f"Erreur suppression fichier incomplet: {str(e)}"
                             return
                         # Continuer le téléchargement normal (ne pas faire return)
+                    elif _left_before_postprocessing(dest_path):
+                        # Archive qui aurait dû être extraite puis supprimée: c'est un reste d'un échec, on télécharge à nouveau
+                        logger.info(f"Le fichier {dest_path} existe mais n'a pas été extrait, nouveau téléchargement")
+                    elif remote_size is None:
+                        # Pas de HEAD avec les débrideurs : la taille locale est comparée à celle de la réponse GET
+                        verify_existing_size = True
                     else:
-                        # Les tailles correspondent ou on ne peut pas vérifier, considérer comme déjà téléchargé
+                        # Les tailles correspondent, considérer comme déjà téléchargé
                         logger.info(f"Le fichier {dest_path} existe déjà et la taille est correcte, téléchargement ignoré")
                         result[0] = True
                         result[1] = _("network_download_ok").format(game_name) + _("download_already_present")
@@ -5248,8 +5380,9 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                                         local_size = os.path.getsize(existing_path)
                                         logger.debug(f"Taille du fichier local (extension différente): {local_size} octets")
                                         
-                                        # Comparer les tailles si on a obtenu la taille distante
-                                        if remote_size is not None and local_size != remote_size:
+                                        # Sans taille distante, ce fichier peut être une sauvegarde ou un fichier partiel.
+                                        # Un dossier est un jeu installé (.pc, .ps3...) : le remplacer effacerait ce que le joueur y a ajouté
+                                        if (remote_size is None and not os.path.isdir(existing_path)) or (remote_size is not None and local_size != remote_size):
                                             logger.warning(f"Taille mismatch (extension différente)! Local: {local_size}, Remote: {remote_size} - re-téléchargement")
                                             # Continuer le téléchargement normal
                                             break
@@ -5308,6 +5441,20 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                         response.raise_for_status()
                         total_size = int(response.headers.get('content-length', 0))
                         logger.debug(f"Taille totale: {total_size} octets")
+
+                        # Une page HTML ne doit pas écraser un fichier peut-être complet
+                        if verify_existing_size and 'text/html' in response.headers.get('content-type', '').lower():
+                            raise requests.HTTPError(f"Source returned an HTML page instead of the file ({dest_path})")
+
+                        if verify_existing_size and total_size and os.path.exists(dest_path) and os.path.getsize(dest_path) == total_size:
+                            logger.info(f"Le fichier {dest_path} existe déjà et la taille est correcte, téléchargement ignoré")
+                            result[0] = True
+                            result[1] = _("network_download_ok").format(game_name) + _("download_already_present")
+                            try:
+                                show_toast(result[1])
+                            except Exception as e:
+                                logger.debug(f"Impossible d'afficher le toast: {e}")
+                            return result[0], result[1]
 
                         has_space, low_space_message = _ensure_sufficient_disk_space(dest_dir, total_size)
                         if not has_space:
@@ -5399,6 +5546,15 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                     # Si annulé, ne pas continuer avec extraction
                     if download_canceled:
                         return
+
+                    # Le type annoncé seul ne suffit pas : certains hôtes servent de vrais fichiers en text/html
+                    if (
+                        'html' in response.headers.get('content-type', '').lower()
+                        and os.path.splitext(dest_path)[1].lower() not in {'.html', '.htm'}
+                        and _looks_like_html_or_challenge(dest_path)
+                    ):
+                        _safe_remove_file(dest_path)
+                        raise requests.HTTPError(f"Downloaded an HTML page instead of the file ({dest_path})")
                     
                     # Vérifier si l'extraction automatique est activée dans les paramètres
                     from rgsx_settings import get_auto_extract
