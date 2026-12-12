@@ -3162,6 +3162,12 @@
                         </div>
 
                         <div style="margin-bottom: 20px;">
+                            <label>Premiumize API Key</label>
+                            <input type="password" id="setting-api-premiumize" value="${settings.api_keys?.premiumize || ''}" 
+                                   placeholder="Enter Premiumize API key">
+                        </div>
+
+                        <div style="margin-bottom: 20px;">
                             <label>TorBox API Key</label>
                             <input type="password" id="setting-api-torbox" value="${settings.api_keys?.torbox || ''}" 
                                    placeholder="Enter TorBox API key">
@@ -3244,6 +3250,7 @@
                         'alldebrid': document.getElementById('setting-api-alldebrid')?.value.trim() || '',
                         'debridlink': document.getElementById('setting-api-debridlink')?.value.trim() || '',
                         'realdebrid': document.getElementById('setting-api-realdebrid')?.value.trim() || '',
+                        'premiumize': document.getElementById('setting-api-premiumize')?.value.trim() || '',
                         'torbox': document.getElementById('setting-api-torbox')?.value.trim() || ''
                     },
                     // Empty password keeps the saved one (the server never sends it back)

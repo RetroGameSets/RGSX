@@ -124,7 +124,7 @@ try:
 except Exception as exc:
     logger.debug(f"Impossible de journaliser l'espace disque au démarrage: {exc}")
 
-# Ensure API key files (1Fichier, AllDebrid, Debrid-Link, RealDebrid) exist at startup so user can fill them before any download
+# Ensure API key files (1Fichier, AllDebrid, Debrid-Link, RealDebrid, Premiumize, TorBox) exist at startup so user can fill them before any download
 if not config.INSTALLATION_PATH_WARNING:
     try:  # pragma: no cover
         load_api_keys(False)
@@ -1089,7 +1089,8 @@ async def main():
                                     '1fichier': getattr(config,'API_KEY_1FICHIER',''),
                                     'alldebrid': getattr(config,'API_KEY_ALLDEBRID',''),
                                     'debridlink': getattr(config,'API_KEY_DEBRIDLINK',''),
-                                    'realdebrid': getattr(config,'API_KEY_REALDEBRID','')
+                                    'realdebrid': getattr(config,'API_KEY_REALDEBRID',''),
+                                    'premiumize': getattr(config,'API_KEY_PREMIUMIZE','')
                                 }
                             
                             # SUPPRIMÉ: Vérification clés API obligatoires

@@ -137,7 +137,7 @@ Lors du premier lancement après la migration depuis l'ancien stockage JSON, RGS
 
 - 🎯 **Détection intelligente des systèmes** – Détecte automatiquement les systèmes supportés depuis `es_systems.cfg`
 - 📦 **Gestion intelligente des archives** – Extrait automatiquement les archives quand un système ne supporte pas les ZIP
-- 🔑 **Déblocage premium** – API 1Fichier + fallback AllDebrid/Debrid-Link/Real-Debrid/TorBox pour des téléchargements illimités
+- 🔑 **Déblocage premium** – API 1Fichier + fallback AllDebrid/Debrid-Link/Real-Debrid/Premiumize/TorBox pour des téléchargements illimités
 - 🎨 **Personnalisation complète** – Huit layouts jusqu'à 8×6, polices Pixel/Bell Centennial/DejaVu Sans, tailles de police (UI + footer), langues (EN/FR/DE/ES/IT/PT/TR)
 - 🎮 **Pensé manette avant tout** – Auto-mapping pour les manettes populaires + remapping personnalisé
 - 🔍 **Filtrage avancé** – Recherche par nom, afficher/masquer les systèmes non supportés, filtre de plateformes ; avec une manette, le clavier virtuel de recherche reprend la disposition de celui de ScreenScraper
@@ -151,6 +151,7 @@ Lors du premier lancement après la migration depuis l'ancien stockage JSON, RGS
 > - `AllDebridAPI.txt` – fallback AllDebrid (optionnel)
 > - `DebridLinkAPI.txt` – fallback Debrid-Link (optionnel)
 > - `RealDebridAPI.txt` – fallback Real-Debrid (optionnel)
+> - `PremiumizeAPI.txt` – fallback Premiumize (optionnel)
 > - `TorBoxAPI.txt` – TorBox (optionnel) : fallback 1Fichier ; si présente, les téléchargements archive.org/HTTP et torrent passent par TorBox puis son CDN (retour au direct/qBittorrent si TorBox échoue)
 > 
 > **Chaque fichier doit contenir UNIQUEMENT la clé, sans texte supplémentaire.**
@@ -259,6 +260,7 @@ RGSX inclut une interface web qui se lance automatiquement quand vous utilisez R
 ├── AllDebridAPI.txt          # Clé API AllDebrid
 ├── DebridLinkAPI.txt         # Clé API Debrid-Link
 ├── RealDebridAPI.txt         # Clé API Real-Debrid
+├── PremiumizeAPI.txt         # Clé API Premiumize
 └── TorBoxAPI.txt              # Clé API TorBox
 ```
 

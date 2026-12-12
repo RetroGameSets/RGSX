@@ -79,9 +79,10 @@ Add your download service API keys to `./config/`:
 # Add your API key (just the key, no extra text)
 echo "YOUR_KEY_HERE" > ./config/1FichierAPI.txt
 
-# Optional: AllDebrid/RealDebrid
+# Optional: AllDebrid/RealDebrid/Premiumize
 echo "YOUR_KEY" > ./config/AllDebridAPI.txt
 echo "YOUR_KEY" > ./config/RealDebridAPI.txt
+echo "YOUR_KEY" > ./config/PremiumizeAPI.txt
 
 # Restart to apply
 docker restart rgsx

@@ -1319,6 +1319,7 @@ class RGSXHandler(BaseHTTPRequestHandler):
                         'alldebrid': api_keys_data.get('alldebrid', ''),
                         'debridlink': api_keys_data.get('debridlink', ''),
                         'realdebrid': api_keys_data.get('realdebrid', ''),
+                        'premiumize': api_keys_data.get('premiumize', ''),
                         'torbox': api_keys_data.get('torbox', '')
                     }
 

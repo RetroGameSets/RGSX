@@ -4793,6 +4793,7 @@ def draw_pause_api_keys_status(screen):
         ("AllDebrid", keys.get('alldebrid')),
         ("Debrid-Link", keys.get('debridlink')),
         ("RealDebrid", keys.get('realdebrid')),
+        ("Premiumize", keys.get('premiumize')),
         ("TorBox", keys.get('torbox'))
     ]
     # Dimensions dynamiques en fonction du contenu
@@ -4853,6 +4854,7 @@ def draw_pause_api_keys_status(screen):
                 'AllDebrid': 'AllDebridAPI.txt',
                 'Debrid-Link': 'DebridLinkAPI.txt',
                 'RealDebrid': 'RealDebridAPI.txt',
+                'Premiumize': 'PremiumizeAPI.txt',
                 'TorBox' : 'TorBoxAPI.txt'
             }.get(provider, 'key.txt')
             empty_suffix = _("api_key_empty_suffix") if _ and _("api_key_empty_suffix") != "api_key_empty_suffix" else "empty"
