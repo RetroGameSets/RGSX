@@ -134,7 +134,7 @@ On the first launch after upgrading from the former JSON-based storage, RGSX imp
 
 - 🎯 **Smart System Detection** – Auto-discovers supported systems from `es_systems.cfg`
 - 📦 **Intelligent Archive Handling** – Auto-extracts archives when systems don't support ZIP files
-- 🔑 **Premium Unlocking** – 1Fichier API + AllDebrid/Debrid-Link/Real-Debrid/TorBox fallback for unlimited downloads
+- 🔑 **Premium Unlocking** – 1Fichier API + AllDebrid/Debrid-Link/Real-Debrid/Premiumize/TorBox fallback for unlimited downloads
 - 🎨 **Fully Customizable** – Eight layouts up to 8×6, Pixel/Bell Centennial/DejaVu Sans fonts, font sizes (UI + footer), languages (EN/FR/DE/ES/IT/PT/TR)
 - 🎮 **Controller-First Design** – Auto-mapping for popular controllers + custom remapping support
 - 🔍 **Advanced Filtering** – Search by name, hide/show unsupported systems, filter platforms; with a controller, the virtual search keyboard uses the same layout as the ScreenScraper one
@@ -148,6 +148,7 @@ On the first launch after upgrading from the former JSON-based storage, RGSX imp
 > - `AllDebridAPI.txt` – AllDebrid fallback (optional)
 > - `DebridLinkAPI.txt` – Debrid-Link fallback (optional)
 > - `RealDebridAPI.txt` – Real-Debrid fallback (optional)
+> - `PremiumizeAPI.txt` – Premiumize fallback (optional)
 > - `TorBoxAPI.txt` – TorBox (optional): 1Fichier fallback, and when set, archive.org/HTTP and torrent downloads are sent to TorBox and fetched from its CDN (falls back to direct/qBittorrent if TorBox fails)
 > 
 > **Each file must contain ONLY the key, no extra text.**
@@ -256,6 +257,7 @@ RGSX includes a web interface that launched automatically when using RGSX for re
 ├── AllDebridAPI.txt          # AllDebrid API key
 ├── DebridLinkAPI.txt         # Debrid-Link API key
 ├── RealDebridAPI.txt         # Real-Debrid API key
+├── PremiumizeAPI.txt         # Premiumize API key
 └── TorBoxAPI.txt              # TorBox API key
 ```
 

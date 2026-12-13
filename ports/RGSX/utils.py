@@ -4275,14 +4275,14 @@ def set_music_popup(music_name):
     config.needs_redraw = True  # Forcer le redraw pour afficher le nom de la musique
 
 def load_api_keys(force: bool = False):
-    """Charge les clés API (1fichier, AllDebrid, Debrid-Link, RealDebrid, TorBox) en une seule passe.
+    """Charge les clés API (1fichier, AllDebrid, Debrid-Link, RealDebrid, Premiumize, TorBox) en une seule passe.
 
     - Crée les fichiers vides s'ils n'existent pas
-    - Met à jour config.API_KEY_1FICHIER, config.API_KEY_ALLDEBRID, config.API_KEY_DEBRIDLINK, config.API_KEY_REALDEBRID, config.API_KEY_TORBOX
+    - Met à jour config.API_KEY_1FICHIER, config.API_KEY_ALLDEBRID, config.API_KEY_DEBRIDLINK, config.API_KEY_REALDEBRID, config.API_KEY_PREMIUMIZE, config.API_KEY_TORBOX
     - Utilise un cache basé sur le mtime pour éviter des relectures
     - force=True ignore le cache et relit systématiquement
 
-    Retourne: { '1fichier': str, 'alldebrid': str, 'debridlink': str, 'realdebrid': str, 'torbox': str, 'reloaded': bool }
+    Retourne: { '1fichier': str, 'alldebrid': str, 'debridlink': str, 'realdebrid': str, 'premiumize': str, 'torbox': str, 'reloaded': bool }
     """
     try:
         paths = {
@@ -4290,11 +4290,12 @@ def load_api_keys(force: bool = False):
             'alldebrid': getattr(config, 'API_KEY_ALLDEBRID_PATH', ''),
             'debridlink': getattr(config, 'API_KEY_DEBRIDLINK_PATH', ''),
             'realdebrid': getattr(config, 'API_KEY_REALDEBRID_PATH', ''),
+            'premiumize': getattr(config, 'API_KEY_PREMIUMIZE_PATH', ''),
             'torbox': getattr(config, 'API_KEY_TORBOX_PATH', ''),
         }
         cache_attr = '_api_keys_cache'
         if not hasattr(config, cache_attr):
-            setattr(config, cache_attr, {'1fichier_mtime': None, 'alldebrid_mtime': None, 'debridlink_mtime': None, 'realdebrid_mtime': None, 'torbox_mtime': None})
+            setattr(config, cache_attr, {'1fichier_mtime': None, 'alldebrid_mtime': None, 'debridlink_mtime': None, 'realdebrid_mtime': None, 'premiumize_mtime': None, 'torbox_mtime': None})
         cache_data = getattr(config, cache_attr)
         reloaded = False
 
@@ -4332,6 +4333,8 @@ def load_api_keys(force: bool = False):
                     config.API_KEY_DEBRIDLINK = value
                 elif key_name == 'realdebrid':
                     config.API_KEY_REALDEBRID = value
+                elif key_name == 'premiumize':
+                    config.API_KEY_PREMIUMIZE = value
                 elif key_name == 'torbox':
                     config.API_KEY_TORBOX = value
                 cache_data[cache_key] = mtime
@@ -4341,6 +4344,7 @@ def load_api_keys(force: bool = False):
             'alldebrid': getattr(config, 'API_KEY_ALLDEBRID', ''),
             'debridlink': getattr(config, 'API_KEY_DEBRIDLINK', ''),
             'realdebrid': getattr(config, 'API_KEY_REALDEBRID', ''),
+            'premiumize': getattr(config, 'API_KEY_PREMIUMIZE', ''),
             'torbox': getattr(config, 'API_KEY_TORBOX', ''),
             'reloaded': reloaded
         }
@@ -4351,6 +4355,7 @@ def load_api_keys(force: bool = False):
             'alldebrid': getattr(config, 'API_KEY_ALLDEBRID', ''),
             'debridlink': getattr(config, 'API_KEY_DEBRIDLINK', ''),
             'realdebrid': getattr(config, 'API_KEY_REALDEBRID', ''),
+            'premiumize': getattr(config, 'API_KEY_PREMIUMIZE', ''),
             'torbox': getattr(config, 'API_KEY_TORBOX', ''),
             'reloaded': False
         }
@@ -4408,10 +4413,10 @@ def load_archive_org_cookie(force: bool = False) -> str:
 
 
 def save_api_keys(api_keys: dict):
-    """Sauvegarde les clés API (1fichier, AllDebrid, Debrid-Link, RealDebrid, TorBox) dans leurs fichiers respectifs.
+    """Sauvegarde les clés API (1fichier, AllDebrid, Debrid-Link, RealDebrid, Premiumize, TorBox) dans leurs fichiers respectifs.
 
     Args:
-        api_keys: dict avec les clés '1fichier', 'alldebrid', 'debridlink', 'realdebrid', 'torbox'
+        api_keys: dict avec les clés '1fichier', 'alldebrid', 'debridlink', 'realdebrid', 'premiumize', 'torbox'
     
     Retourne: les noms des clés qui n'ont pas pu être écrites
     """
@@ -4423,6 +4428,7 @@ def save_api_keys(api_keys: dict):
         'alldebrid': getattr(config, 'API_KEY_ALLDEBRID_PATH', ''),
         'debridlink': getattr(config, 'API_KEY_DEBRIDLINK_PATH', ''),
         'realdebrid': getattr(config, 'API_KEY_REALDEBRID_PATH', ''),
+        'premiumize': getattr(config, 'API_KEY_PREMIUMIZE_PATH', ''),
         'torbox': getattr(config, 'API_KEY_TORBOX_PATH', ''),
     }
     
@@ -4454,6 +4460,8 @@ def save_api_keys(api_keys: dict):
                 config.API_KEY_DEBRIDLINK = value.strip()
             elif key_name == 'realdebrid':
                 config.API_KEY_REALDEBRID = value.strip()
+            elif key_name == 'premiumize':
+                config.API_KEY_PREMIUMIZE = value.strip()
             elif key_name == 'torbox':
                 config.API_KEY_TORBOX = value.strip()
             
@@ -4487,6 +4495,9 @@ def load_api_key_debridlink(force: bool = False):  # pragma: no cover
 def load_api_key_realdebrid(force: bool = False):  # pragma: no cover
     return load_api_keys(force).get('realdebrid', '')
 
+def load_api_key_premiumize(force: bool = False):  # pragma: no cover
+    return load_api_keys(force).get('premiumize', '')
+
 def load_api_key_torbox(force: bool = False):  # pragma: no cover
     return load_api_keys(force).get('torbox', '')
 
@@ -4499,10 +4510,10 @@ def ensure_api_keys_loaded(force: bool = False):  # pragma: no cover
 # ------------------------------
 def build_provider_paths_string():
     """Retourne une chaîne listant les chemins des fichiers de clés pour affichage/erreurs."""
-    return f"{getattr(config, 'API_KEY_1FICHIER_PATH', '')} or {getattr(config, 'API_KEY_ALLDEBRID_PATH', '')} or {getattr(config, 'API_KEY_DEBRIDLINK_PATH', '')} or {getattr(config, 'API_KEY_REALDEBRID_PATH', '')} or {getattr(config, 'API_KEY_TORBOX_PATH', '')}"
+    return f"{getattr(config, 'API_KEY_1FICHIER_PATH', '')} or {getattr(config, 'API_KEY_ALLDEBRID_PATH', '')} or {getattr(config, 'API_KEY_DEBRIDLINK_PATH', '')} or {getattr(config, 'API_KEY_REALDEBRID_PATH', '')} or {getattr(config, 'API_KEY_PREMIUMIZE_PATH', '')} or {getattr(config, 'API_KEY_TORBOX_PATH', '')}"
 
 def ensure_download_provider_keys(force: bool = False):  # pragma: no cover
-    """S'assure que les clés 1fichier/AllDebrid/Debrid-Link/RealDebrid/TorBox sont chargées et retourne le dict.
+    """S'assure que les clés 1fichier/AllDebrid/Debrid-Link/RealDebrid/Premiumize/TorBox sont chargées et retourne le dict.
 
     Utilise load_api_keys (cache mtime). force=True invalide le cache.
     """
@@ -4511,7 +4522,7 @@ def ensure_download_provider_keys(force: bool = False):  # pragma: no cover
 def missing_all_provider_keys():  # pragma: no cover
     """True si aucune des clés premium n'est définie."""
     keys = load_api_keys(False)
-    return not keys.get('1fichier') and not keys.get('alldebrid') and not keys.get('debridlink') and not keys.get('realdebrid') and not keys.get('torbox')
+    return not keys.get('1fichier') and not keys.get('alldebrid') and not keys.get('debridlink') and not keys.get('realdebrid') and not keys.get('premiumize') and not keys.get('torbox')
 
 def provider_keys_status():  # pragma: no cover
     """Retourne un dict de présence pour debug/log."""
@@ -4521,6 +4532,7 @@ def provider_keys_status():  # pragma: no cover
         'alldebrid': bool(keys.get('alldebrid')),
         'debridlink': bool(keys.get('debridlink')),
         'realdebrid': bool(keys.get('realdebrid')),
+        'premiumize': bool(keys.get('premiumize')),
         'torbox': bool(keys.get('torbox')),
     }
 

@@ -134,7 +134,7 @@ Eski JSON tabanlı depolamadan yükseltme sonrası ilk açılışta RGSX; indirm
 
 - 🎯 **Akıllı Sistem Algılama** – Desteklenen sistemleri `es_systems.cfg` dosyasından otomatik bulur
 - 📦 **Akıllı Arşiv İşleme** – Sistem ZIP dosyalarını desteklemiyorsa arşivleri otomatik çıkarır
-- 🔑 **Premium Kilit Açma** – Sınırsız indirme için 1Fichier API + AllDebrid/Debrid-Link/Real-Debrid/TorBox yedeği
+- 🔑 **Premium Kilit Açma** – Sınırsız indirme için 1Fichier API + AllDebrid/Debrid-Link/Real-Debrid/Premiumize/TorBox yedeği
 - 🎨 **Tamamen Özelleştirilebilir** – 8×6'ya kadar sekiz düzen, Pixel/Bell Centennial/DejaVu Sans yazı tipleri, yazı boyutları (arayüz + alt bilgi), diller (EN/FR/DE/ES/IT/PT/TR)
 - 🎮 **Kontrolcü Odaklı Tasarım** – Popüler kontrolcüler için otomatik tuş atama + özel tuş atama desteği
 - 🔍 **Gelişmiş Filtreleme** – Ada göre arama, desteklenmeyen sistemleri gösterme/gizleme, platform filtreleme; manette ile sanal arama klavyesi ScreenScraper ile aynı düzeni kullanır
@@ -148,6 +148,7 @@ Eski JSON tabanlı depolamadan yükseltme sonrası ilk açılışta RGSX; indirm
 > - `AllDebridAPI.txt` – AllDebrid yedeği (isteğe bağlı)
 > - `DebridLinkAPI.txt` – Debrid-Link yedeği (isteğe bağlı)
 > - `RealDebridAPI.txt` – Real-Debrid yedeği (isteğe bağlı)
+> - `PremiumizeAPI.txt` – Premiumize yedeği (isteğe bağlı)
 > - `TorBoxAPI.txt` – TorBox (isteğe bağlı): 1Fichier yedeği; ayarlıysa archive.org/HTTP ve torrent indirmeleri TorBox üzerinden CDN ile alınır (TorBox başarısız olursa doğrudan/qBittorrent kullanılır)
 > 
 > **Her dosya YALNIZCA anahtarı içermelidir, başka metin olmamalıdır.**
@@ -256,6 +257,7 @@ RGSX, ağınızdaki herhangi bir cihazdan uzaktan oyunlara göz atmak ve indirme
 ├── AllDebridAPI.txt          # AllDebrid API anahtarı
 ├── DebridLinkAPI.txt         # Debrid-Link API anahtarı
 ├── RealDebridAPI.txt         # Real-Debrid API anahtarı
+├── PremiumizeAPI.txt         # Premiumize API anahtarı
 └── TorBoxAPI.txt              # TorBox API anahtarı
 ```
 

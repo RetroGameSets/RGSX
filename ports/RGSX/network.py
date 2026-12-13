@@ -4500,6 +4500,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
     config.API_KEY_ALLDEBRID = keys_info.get('alldebrid', '')
     config.API_KEY_DEBRIDLINK = keys_info.get('debridlink', '')
     config.API_KEY_REALDEBRID = keys_info.get('realdebrid', '')
+    config.API_KEY_PREMIUMIZE = keys_info.get('premiumize', '')
     config.API_KEY_TORBOX = keys_info.get('torbox', '')
     if not config.API_KEY_1FICHIER and config.API_KEY_ALLDEBRID:
         logger.debug("Clé 1fichier absente, utilisation fallback AllDebrid")
@@ -4507,16 +4508,19 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
         logger.debug("Clé 1fichier & AllDebrid absentes, utilisation fallback Debrid-Link")
     if not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and config.API_KEY_REALDEBRID:
         logger.debug("Clé 1fichier, AllDebrid & Debrid-Link absentes, utilisation fallback RealDebrid")
-    if not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and not config.API_KEY_REALDEBRID and config.API_KEY_TORBOX:
-        logger.debug("Clé 1fichier, AllDebrid, Debrid-Link & RealDebrid absentes, utilisation fallback TorBox")
-    elif not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and not config.API_KEY_REALDEBRID and not config.API_KEY_TORBOX:
-        logger.debug("Aucune clé API disponible (1fichier, AllDebrid, Debrid-Link, RealDebrid, TorBox)")
+    if not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and not config.API_KEY_REALDEBRID and config.API_KEY_PREMIUMIZE:
+        logger.debug("Clé 1fichier, AllDebrid, Debrid-Link & RealDebrid absentes, utilisation fallback Premiumize")
+    if not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and not config.API_KEY_REALDEBRID and not config.API_KEY_PREMIUMIZE and config.API_KEY_TORBOX:
+        logger.debug("Clé 1fichier, AllDebrid, Debrid-Link, RealDebrid & Premiumize absentes, utilisation fallback TorBox")
+    elif not config.API_KEY_1FICHIER and not config.API_KEY_ALLDEBRID and not config.API_KEY_DEBRIDLINK and not config.API_KEY_REALDEBRID and not config.API_KEY_PREMIUMIZE and not config.API_KEY_TORBOX:
+        logger.debug("Aucune clé API disponible (1fichier, AllDebrid, Debrid-Link, RealDebrid, Premiumize, TorBox)")
     logger.debug(f"Début téléchargement 1fichier: {game_name} depuis {url}, is_zip_non_supported={is_zip_non_supported}, task_id={task_id}")
     logger.debug(
         f"Clé API 1fichier: {'présente' if config.API_KEY_1FICHIER else 'absente'} / "
         f"AllDebrid: {'présente' if config.API_KEY_ALLDEBRID else 'absente'} / "
         f"Debrid-Link: {'présente' if config.API_KEY_DEBRIDLINK else 'absente'} / "
         f"RealDebrid: {'présente' if config.API_KEY_REALDEBRID else 'absente'} / "
+        f"Premiumize: {'présente' if config.API_KEY_PREMIUMIZE else 'absente'} / "
         f"TorBox: {'présente' if config.API_KEY_TORBOX else 'absente'} (reloaded={keys_info.get('reloaded')})"
     )
     result = [None, None]
@@ -4570,7 +4574,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
     if task_id not in cancel_events:
         cancel_events[task_id] = threading.Event()
 
-    provider_used = None  # '1F', 'AD', 'DL', 'RD', 'TB'
+    provider_used = None  # '1F', 'AD', 'DL', 'RD', 'PM', 'TB'
 
     def _set_provider_in_history(pfx: str):
         try:
@@ -5145,6 +5149,80 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                                     pass
                     except Exception as e:
                         logger.error(f"Exception RealDebrid fallback: {e}")
+                # Tentative Premiumize si pas de final_url
+                if not final_url and getattr(config, 'API_KEY_PREMIUMIZE', ''):
+                    logger.debug("Tentative fallback Premiumize (transfer/directdl)")
+                    try:
+                        pm_resp = requests.post(
+                            "https://www.premiumize.me/api/transfer/directdl",
+                            data={"src": link},
+                            headers={"Authorization": f"Bearer {config.API_KEY_PREMIUMIZE}"},
+                            timeout=60
+                        )
+                        status = pm_resp.status_code
+                        raw_text = None
+                        pm_json = None
+                        try:
+                            raw_text = pm_resp.text
+                        except Exception:
+                            pass
+                        try:
+                            pm_json = pm_resp.json()
+                        except Exception:
+                            pm_json = None
+                        logger.debug(f"Réponse Premiumize code={status} body_snippet={(raw_text[:120] + '...') if raw_text and len(raw_text) > 120 else raw_text}")
+
+                        # Format: {'status': 'success', 'content': [{'path', 'size', 'link', ...}]}
+                        #     ou: {'status': 'error', 'message': '...', 'code': '...'}
+                        PREMIUMIZE_ERROR_MAP = {
+                            "authentication_failed": "Invalid API key",
+                            "not_found": "File not found",
+                            "not_premium": "Not premium account",
+                            "fair_use_limit": "No traffic left",
+                        }
+                        pm_entry = None
+                        if status == 200 and isinstance(pm_json, dict) and pm_json.get('status') == 'success':
+                            # Premiumize renvoie un fichier par élément; prendre le premier lien direct
+                            for item in pm_json.get('content') or []:
+                                if isinstance(item, dict) and item.get('link'):
+                                    pm_entry = item
+                                    break
+                        if pm_entry:
+                            final_url = pm_entry.get('link')
+                            filename = pm_json.get('filename') or os.path.basename(pm_entry.get('path') or '') or filename or game_name
+                            logger.debug("Débridage réussi via Premiumize")
+                            provider_used = 'PM'
+                            _set_provider_in_history(provider_used)
+                        else:
+                            error_message_raw = None
+                            error_code = None
+                            if isinstance(pm_json, dict):
+                                error_message_raw = pm_json.get('message') or None
+                                error_code = pm_json.get('code') or None
+                            mapped = PREMIUMIZE_ERROR_MAP.get(error_code) if error_code else None
+                            if mapped or error_message_raw:
+                                error_message = f"PM: {mapped or error_message_raw.rstrip('.')}"
+                            elif status == 200:
+                                error_message = "PM: no download link returned"
+                            elif status == 429:
+                                error_message = "PM: rate limited (429)"
+                            elif status >= 500:
+                                error_message = f"PM: server error ({status})"
+                            else:
+                                error_message = f"PM: unexpected status ({status})"
+                            logger.warning(f"Premiumize fallback échec (code {error_code}): {error_message}")
+                            if provider_used is None:
+                                provider_used = 'PM'
+                                _set_provider_in_history(provider_used)
+                            result[0] = False
+                            result[1] = error_message
+                            try:
+                                if isinstance(result, list):
+                                    result.append({"raw_error_premiumize": error_message_raw or error_message})
+                            except Exception:
+                                pass
+                    except Exception as e:
+                        logger.error(f"Exception Premiumize fallback: {e}")
                 # Tentative TorBox si pas de final_url
                 if not final_url and getattr(config, 'API_KEY_TORBOX', ''):
                     logger.debug("Tentative fallback TorBox (webdl/createwebdownload)")
@@ -5171,7 +5249,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                             pass
                     except Exception as e:
                         logger.error(f"Exception TorBox fallback: {e}")
-                if not final_url and (config.API_KEY_1FICHIER or config.API_KEY_ALLDEBRID or config.API_KEY_DEBRIDLINK or config.API_KEY_REALDEBRID or config.API_KEY_TORBOX):
+                if not final_url and (config.API_KEY_1FICHIER or config.API_KEY_ALLDEBRID or config.API_KEY_DEBRIDLINK or config.API_KEY_REALDEBRID or config.API_KEY_PREMIUMIZE or config.API_KEY_TORBOX):
                     # Une clé refusée ne doit pas basculer sans rien dire vers le mode gratuit et son attente
                     logger.error("Aucune URL obtenue avec les clés API, mode gratuit non tenté")
                     result[0] = False
@@ -5301,7 +5379,7 @@ async def download_from_1fichier(url, platform, game_name, is_zip_non_supported=
                 # Essayer de récupérer la taille du serveur via HEAD request
                 remote_size = None
                 try:
-                    if final_url and provider_used not in {'AD', 'DL', 'RD'}:
+                    if final_url and provider_used not in {'AD', 'DL', 'RD', 'PM'}:
                         head_response = provider_download_session.head(final_url, timeout=10, allow_redirects=True)
                         if head_response.status_code == 200:
                             content_length = head_response.headers.get('content-length')
