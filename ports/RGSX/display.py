@@ -8,6 +8,7 @@ import random
 import shutil
 from datetime import datetime
 import config
+from archive_org import load_archive_org_cookie
 from utils import (truncate_text_middle, wrap_text, load_system_image, truncate_text_end,
                    check_web_service_status, check_custom_dns_status, load_api_keys,
                    _get_dest_folder_name, find_file_with_or_without_extension, find_matching_files,
@@ -3668,6 +3669,26 @@ def draw_controls(screen, menu_state, current_music_name=None, music_popup_start
                 ]
             ),
         ],
+        "archive_org_input": [
+            *(
+                [
+                    ("confirm", _("controls_action_select_char")),
+                    ("page_up", _("controls_action_delete")),
+                    ("page_down", _("controls_action_space")),
+                    (("delete", "space"), _("screenscraper_input_switch_field")),
+                    ("filter", _("controls_action_shift")),
+                    ("history", _("screenscraper_input_save")),
+                    ("cancel", _("controls_cancel_back")),
+                ]
+                if getattr(config, "joystick", False)
+                else [
+                    ("confirm", _("screenscraper_input_save")),
+                    ("delete", _("controls_action_delete")),
+                    (("page_up", "page_down"), _("screenscraper_input_switch_field")),
+                    ("cancel", _("controls_cancel_back")),
+                ]
+            ),
+        ],
         "media_manager": [
             ("confirm", _("controls_confirm_select")),
             (("left", "right"), _("media_profile")),
@@ -4719,6 +4740,7 @@ def draw_pause_settings_menu(screen, selected_index):
         custom_dns_txt = f"{_('settings_custom_dns')} : < {custom_dns_status} >"
     
     api_keys_txt = _("menu_api_keys_status") if _ else "API Keys"
+    archive_org_account_txt = _("menu_archive_org_account") if _ else "Archive.org account"
     connection_status_txt = _("menu_connection_status") if _ else "Connection status"
     back_txt = _("menu_back") if _ else "Back"
     
@@ -4728,7 +4750,7 @@ def draw_pause_settings_menu(screen, selected_index):
         options.append(web_service_txt)
     if custom_dns_txt:  # Ajouter seulement si Linux/Batocera
         options.append(custom_dns_txt)
-    options.extend([api_keys_txt, connection_status_txt, back_txt])
+    options.extend([api_keys_txt, archive_org_account_txt, connection_status_txt, back_txt])
 
     # Index de l'option Dossier ROMs
     roms_folder_index = 3
@@ -4747,6 +4769,7 @@ def draw_pause_settings_menu(screen, selected_index):
         instruction_keys.append("instruction_settings_custom_dns")
     instruction_keys.extend([
         "instruction_settings_api_keys",
+        "instruction_settings_archive_org_account",
         "instruction_settings_connection_status",
         "instruction_generic_back",
     ])
@@ -4794,7 +4817,8 @@ def draw_pause_api_keys_status(screen):
         ("Debrid-Link", keys.get('debridlink')),
         ("RealDebrid", keys.get('realdebrid')),
         ("Premiumize", keys.get('premiumize')),
-        ("TorBox", keys.get('torbox'))
+        ("TorBox", keys.get('torbox')),
+        ("Archive.org", load_archive_org_cookie()),
     ]
     # Dimensions dynamiques en fonction du contenu
     row_height = config.small_font.get_height() + 14
@@ -4843,9 +4867,11 @@ def draw_pause_api_keys_status(screen):
 
         # Masked key (dim color) or hint
         if present:
-            masked = mask_key(value)
             key_color = THEME_COLORS.get("text_dim", (180,180,180))
-            key_label = masked
+            if provider == "Archive.org":
+                key_label = _("archive_org_cookie_present")
+            else:
+                key_label = mask_key(value)
         else:
             key_color = THEME_COLORS.get("text_dim", (150,150,150))
             # Afficher nom de fichier + 'empty'
@@ -4855,7 +4881,8 @@ def draw_pause_api_keys_status(screen):
                 'Debrid-Link': 'DebridLinkAPI.txt',
                 'RealDebrid': 'RealDebridAPI.txt',
                 'Premiumize': 'PremiumizeAPI.txt',
-                'TorBox' : 'TorBoxAPI.txt'
+                'TorBox' : 'TorBoxAPI.txt',
+                'Archive.org': 'ArchiveOrgCookie.txt',
             }.get(provider, 'key.txt')
             empty_suffix = _("api_key_empty_suffix") if _ and _("api_key_empty_suffix") != "api_key_empty_suffix" else "empty"
             key_label = f"{filename_display} {empty_suffix}"
@@ -6046,13 +6073,15 @@ def draw_folder_browser_new_folder(screen):
             screen.blit(key_text, key_rect)
 
 
-# Virtual keyboard for the ScreenScraper username/password (letters become upper case with Shift)
+# Virtual keyboard for account credentials and global search.
 SCREENSCRAPER_KEYBOARD_LAYOUT = [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
     ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
     ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '@'],
     ['z', 'x', 'c', 'v', 'b', 'n', 'm', '-', '_', '.'],
     ['!', '#', '$', '%', '&', '*', '+', '=', '?', '/'],
+    ['(', ')', '[', ']', '{', '}', ':', ';', "'", '"'],
+    [',', '<', '>', '\\', '|', '^', '~', '`', '-', '.'],
 ]
 SEARCH_KEYBOARD_FOOTER_HEIGHT = 70
 
@@ -6102,8 +6131,8 @@ def fit_wrapped_text(text, base_size, max_width, max_height, min_size=12):
         size = max(min_size, size - 2)
 
 
-def draw_screenscraper_input(screen):
-    """Edit both ScreenScraper credentials, showing the virtual keyboard only with a gamepad."""
+def _draw_account_input(screen, title_key, username_key, password_key, input_prefix):
+    """Draw a two-field account form with a controller keyboard when needed."""
     global OVERLAY
     if OVERLAY is None or OVERLAY.get_size() != (config.screen_width, config.screen_height):
         OVERLAY = pygame.Surface((config.screen_width, config.screen_height), pygame.SRCALPHA)
@@ -6116,8 +6145,8 @@ def draw_screenscraper_input(screen):
     pygame.draw.rect(screen, THEME_COLORS["button_idle"], (panel_x, panel_y, panel_width, panel_height), border_radius=12)
     pygame.draw.rect(screen, THEME_COLORS["border"], (panel_x, panel_y, panel_width, panel_height), 2, border_radius=12)
 
-    field = getattr(config, 'ss_input_field', 'username')
-    title_text = config.title_font.render(_("menu_screenscraper_account"), True, THEME_COLORS["text"])
+    field = getattr(config, f"{input_prefix}_field", 'username')
+    title_text = config.title_font.render(_(title_key), True, THEME_COLORS["text"])
     screen.blit(title_text, title_text.get_rect(center=(config.screen_width // 2, panel_y + 30)))
 
     input_x = panel_x + 24
@@ -6131,8 +6160,8 @@ def draw_screenscraper_input(screen):
         border = THEME_COLORS["border_selected"] if active else THEME_COLORS["border"]
         pygame.draw.rect(screen, background, (input_x, input_y, input_width, input_height), border_radius=6)
         pygame.draw.rect(screen, border, (input_x, input_y, input_width, input_height), 2 if active else 1, border_radius=6)
-        label = _("settings_screenscraper_user" if field_name == "username" else "settings_screenscraper_password")
-        value = str(getattr(config, f"ss_input_{field_name}", ""))
+        label = _(username_key if field_name == "username" else password_key)
+        value = str(getattr(config, f"{input_prefix}_{field_name}", ""))
         if field_name == "password":
             value = "*" * len(value)
         available_width = input_width - 24
@@ -6142,12 +6171,20 @@ def draw_screenscraper_input(screen):
         field_text = config.small_font.render(f"{label}: {value}{cursor}", True, THEME_COLORS["text"])
         screen.blit(field_text, field_text.get_rect(midleft=(input_x + 12, input_y + input_height // 2)))
 
-    shift = getattr(config, 'ss_input_shift', False)
-    selected_row, selected_col = getattr(config, 'ss_input_selected_key', (0, 0))
+    shift = getattr(config, f"{input_prefix}_shift", False)
+    selected_row, selected_col = getattr(config, f"{input_prefix}_selected_key", (0, 0))
     if getattr(config, "joystick", False):
         keyboard_y = panel_y + 52 + 2 * (input_height + field_gap) + 18
         key_gap = 4
-        key_size = min(42, max(24, (panel_height - (keyboard_y - panel_y) - 36 - 4 * key_gap) // 5))
+        keyboard_rows = len(SCREENSCRAPER_KEYBOARD_LAYOUT)
+        key_size = min(
+            42,
+            max(
+                24,
+                (panel_height - (keyboard_y - panel_y) - 36 - (keyboard_rows - 1) * key_gap)
+                // keyboard_rows,
+            ),
+        )
         key_width = len(SCREENSCRAPER_KEYBOARD_LAYOUT[0]) * (key_size + key_gap) - key_gap
         keyboard_x = (config.screen_width - key_width) // 2
         key_font = config.small_font
@@ -6156,6 +6193,28 @@ def draw_screenscraper_input(screen):
     else:
         hint = config.small_font.render(_("screenscraper_keyboard_hint"), True, THEME_COLORS["title_text"])
         screen.blit(hint, hint.get_rect(center=(config.screen_width // 2, panel_y + panel_height - 24)))
+
+
+def draw_screenscraper_input(screen):
+    """Edit both ScreenScraper credentials."""
+    _draw_account_input(
+        screen,
+        "menu_screenscraper_account",
+        "settings_screenscraper_user",
+        "settings_screenscraper_password",
+        "ss_input",
+    )
+
+
+def draw_archive_org_input(screen):
+    """Edit Archive.org login credentials without displaying the password."""
+    _draw_account_input(
+        screen,
+        "menu_archive_org_account",
+        "archive_org_email",
+        "archive_org_password",
+        "archive_org_input",
+    )
 
 
 def draw_support_dialog(screen):

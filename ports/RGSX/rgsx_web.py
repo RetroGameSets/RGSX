@@ -23,6 +23,13 @@ import signal
 from datetime import datetime, timezone
 from email.utils import formatdate, parsedate_to_datetime
 import config
+from archive_org import (
+    ArchiveOrgAuthenticationError,
+    authenticate_archive_org_account,
+    has_archive_org_auth_cookies,
+    load_archive_org_cookie,
+    save_archive_org_cookie,
+)
 from history import load_history, save_history, clear_history, history_lock, reload_history
 from language import load_language
 from network import download_rom, download_from_1fichier, progress_queues, shutdown_downloads
@@ -1327,6 +1334,10 @@ class RGSXHandler(BaseHTTPRequestHandler):
                     from screenscraper import load_account
                     ss_username, ss_password = load_account()
                     settings['screenscraper'] = {'username': ss_username, 'has_password': bool(ss_password)}
+
+                    settings['archive_org'] = {
+                        'cookie_configured': has_archive_org_auth_cookies(load_archive_org_cookie())
+                    }
                     
                     self._send_json({
                         'success': True,
@@ -1498,6 +1509,86 @@ class RGSXHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get('Content-Length', 0))
             post_data = self.rfile.read(content_length)
             data = json.loads(post_data.decode('utf-8')) if content_length > 0 else {}
+
+            if path in ('/api/archive-org/login', '/api/archive-org/cookie'):
+                if not isinstance(data, dict):
+                    self._send_json({'success': False, 'error': get_translation('web_archive_org_cookie_invalid')}, status=400)
+                    return
+
+                if path == '/api/archive-org/login':
+                    email = data.get('email')
+                    password = data.get('password')
+                    if not isinstance(email, str) or not isinstance(password, str) or not email.strip() or not password:
+                        self._send_json({
+                            'success': False,
+                            'error': get_translation('archive_org_account_required'),
+                        }, status=400)
+                        return
+                    if getattr(config, 'archive_org_auth_in_progress', False):
+                        self._send_json({
+                            'success': False,
+                            'error': get_translation('archive_org_login_pending'),
+                        }, status=409)
+                        return
+
+                    config.archive_org_auth_in_progress = True
+                    try:
+                        authenticate_archive_org_account(email, password)
+                    except ArchiveOrgAuthenticationError as exc:
+                        logger.warning("Archive.org web authentication failed (%s)", exc.kind)
+                        message_keys = {
+                            'missing_credentials': 'archive_org_account_required',
+                            'invalid_credentials': 'archive_org_login_failed',
+                            'authentication_rejected': 'archive_org_login_failed',
+                            'network': 'archive_org_network_error',
+                            'invalid_response': 'archive_org_response_error',
+                            'storage': 'archive_org_storage_error',
+                        }
+                        status = 401 if exc.kind in ('invalid_credentials', 'authentication_rejected') else 502
+                        if exc.kind == 'storage':
+                            status = 500
+                        self._send_json({
+                            'success': False,
+                            'error': get_translation(message_keys.get(exc.kind, 'archive_org_login_failed')),
+                        }, status=status)
+                    else:
+                        self._send_json({
+                            'success': True,
+                            'message': get_translation('archive_org_login_success'),
+                            'archive_org': {'cookie_configured': True},
+                        })
+                    finally:
+                        config.archive_org_auth_in_progress = False
+                    return
+
+                cookie = data.get('cookie')
+                if not isinstance(cookie, str) or not has_archive_org_auth_cookies(cookie):
+                    self._send_json({
+                        'success': False,
+                        'error': get_translation('web_archive_org_cookie_invalid'),
+                    }, status=400)
+                    return
+                try:
+                    save_archive_org_cookie(cookie)
+                except OSError as exc:
+                    logger.error("Could not save Archive.org cookie from web settings (%s)", type(exc).__name__)
+                    self._send_json({
+                        'success': False,
+                        'error': get_translation('archive_org_storage_error'),
+                    }, status=500)
+                    return
+                except ValueError:
+                    self._send_json({
+                        'success': False,
+                        'error': get_translation('web_archive_org_cookie_invalid'),
+                    }, status=400)
+                    return
+                self._send_json({
+                    'success': True,
+                    'message': get_translation('web_archive_org_cookie_saved'),
+                    'archive_org': {'cookie_configured': True},
+                })
+                return
 
             if path == '/api/game-media/download':
                 if not isinstance(data, dict):

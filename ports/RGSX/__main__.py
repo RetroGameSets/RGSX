@@ -92,6 +92,7 @@ from utils import (
 from history import load_history, save_history, load_downloaded_games, check_history_write_access, get_history_write_status
 from rgsx_settings import get_display_fullscreen, is_screenscraper_disabled
 from accessibility import  load_accessibility_settings
+from archive_org import load_archive_org_cookie
 
 # Configuration du logging
 # RotatingFileHandler : 20 MB max par fichier, 2 backups → 60 MB total maximum.
@@ -128,8 +129,9 @@ except Exception as exc:
 if not config.INSTALLATION_PATH_WARNING:
     try:  # pragma: no cover
         load_api_keys(False)
+        load_archive_org_cookie(False)
     except Exception as _e:
-        logger.warning(f"Cannot prepare API key files early: {_e}")
+        logger.warning(f"Cannot prepare API key and Archive.org cookie files early: {_e}")
 
 # Mise à jour de la gamelist Windows avant toute initialisation graphique (évite les conflits avec ES)
 def _run_windows_gamelist_update():
@@ -946,6 +948,7 @@ async def main():
                 "pause_connection_status",
                 "media_manager",
                 "screenscraper_input",
+                "archive_org_input",
                 "game_info",
                 "filter_platforms",
                 "display_menu",
@@ -1378,6 +1381,9 @@ async def main():
             elif config.menu_state == "screenscraper_input":
                 from display import draw_screenscraper_input
                 draw_screenscraper_input(screen)
+            elif config.menu_state == "archive_org_input":
+                from display import draw_archive_org_input
+                draw_archive_org_input(screen)
             elif config.menu_state == "filter_platforms":
                 from display import draw_filter_platforms_menu
                 draw_filter_platforms_menu(screen)

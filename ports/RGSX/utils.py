@@ -4361,57 +4361,6 @@ def load_api_keys(force: bool = False):
         }
 
 
-def load_archive_org_cookie(force: bool = False) -> str:
-    """Charge le cookie Archive.org depuis un fichier texte.
-
-    - Fichier: config.ARCHIVE_ORG_COOKIE_PATH
-    - Accepte soit une ligne brute de cookie, soit une ligne "Cookie: ..."
-    - Utilise un cache mtime pour éviter les relectures
-    """
-    try:
-        path = getattr(config, 'ARCHIVE_ORG_COOKIE_PATH', '')
-        if not path:
-            return ""
-        cache_attr = '_archive_cookie_cache'
-        if not hasattr(config, cache_attr):
-            setattr(config, cache_attr, {'mtime': None, 'value': ''})
-        cache_data = getattr(config, cache_attr)
-
-        # Créer le fichier vide si absent
-        try:
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, 'w', encoding='utf-8') as f:
-                    f.write("")
-        except Exception as ce:
-            logger.error(f"Impossible de préparer le fichier cookie archive.org: {ce}")
-            return ""
-
-        try:
-            mtime = os.path.getmtime(path)
-        except Exception:
-            mtime = None
-
-        if force or (mtime is not None and mtime != cache_data.get('mtime')):
-            try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    value = f.read().strip()
-            except Exception as re:
-                logger.error(f"Erreur lecture cookie archive.org: {re}")
-                value = ""
-
-            if value.lower().startswith("cookie:"):
-                value = value.split(":", 1)[1].strip()
-
-            cache_data['mtime'] = mtime
-            cache_data['value'] = value
-
-        return cache_data.get('value', '') or ""
-    except Exception as e:
-        logger.error(f"Erreur load_archive_org_cookie: {e}")
-        return ""
-
-
 def save_api_keys(api_keys: dict):
     """Sauvegarde les clés API (1fichier, AllDebrid, Debrid-Link, RealDebrid, Premiumize, TorBox) dans leurs fichiers respectifs.
 

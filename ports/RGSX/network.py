@@ -17,7 +17,8 @@ try:
 except Exception:
     pygame = None  # type: ignore
 from config import OTA_VERSION_ENDPOINT,APP_FOLDER, UPDATE_FOLDER, OTA_UPDATE_ZIP, OTA_UPDATE_WINDOWS_ZIP
-from utils import sanitize_filename, extract_zip, extract_rar, extract_7z, handle_ps3, load_api_key_1fichier, load_api_key_alldebrid, normalize_platform_name, resolve_platform_folder, load_api_keys, load_archive_org_cookie, get_clean_display_name, parse_torrent_download_url, load_games, get_disk_usage, try_chmod
+from utils import sanitize_filename, extract_zip, extract_rar, extract_7z, handle_ps3, load_api_key_1fichier, load_api_key_alldebrid, normalize_platform_name, resolve_platform_folder, load_api_keys, get_clean_display_name, parse_torrent_download_url, load_games, get_disk_usage, try_chmod
+from archive_org import load_archive_org_cookie
 from history import save_history, check_history_write_access, get_history_write_status, history_lock, reload_history
 from display import show_toast
 import qbittorrent_backend
@@ -1078,6 +1079,43 @@ def _archive_org_identifier(url: str) -> str | None:
         return None
     identifier = parsed.path.split('/download/', 1)[1].split('/', 1)[0]
     return urllib.parse.unquote(identifier) or None
+
+
+def _archive_org_auth_required_message() -> str:
+    if _:
+        return _("network_archive_org_auth_required")
+    return (
+        "You are not authenticated with Archive.org or your cookie has expired. "
+        "Sign in from Settings > Archive.org account, or paste a current Cookie header "
+        "into ArchiveOrgCookie.txt or Web Settings, then retry the download."
+    )
+
+
+def _is_archive_org_login_response(response) -> bool:
+    if response is None:
+        return False
+    if getattr(response, "status_code", None) in (401, 403):
+        return True
+
+    candidates = [getattr(response, "url", "")]
+    for previous in getattr(response, "history", ()) or ():
+        location = getattr(previous, "headers", {}).get("Location")
+        if location:
+            candidates.append(urllib.parse.urljoin(getattr(previous, "url", ""), location))
+
+    for candidate in candidates:
+        try:
+            parsed = urllib.parse.urlsplit(candidate)
+        except ValueError:
+            continue
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.lower()
+        if (
+            (host == "archive.org" or host.endswith(".archive.org"))
+            and any(marker in path for marker in ("/account/login", "/login.php", "/services/xauthn"))
+        ):
+            return True
+    return False
 
 
 def _archive_org_requires_login(url: str) -> bool:
@@ -4043,8 +4081,16 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                                         response = r
                                         url = alt_url
                                         break
+                                    last_status = r.status_code
+                                    r.close()
                                 except Exception as e:
                                     logger.debug(f"Alt URL archive.org échec: {e}")
+                        if (
+                            response is None
+                            and _archive_org_identifier(original_history_url)
+                            and last_status in (401, 403)
+                        ):
+                            raise requests.HTTPError(_archive_org_auth_required_message())
                         if response is None and 'archive.org/download/' in url:
                             try:
                                 identifier = url.split('/download/')[1].split('/')[0]
@@ -4096,6 +4142,15 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                         raise requests.HTTPError(full_error_msg)
 
                     response_content_type = (response.headers.get('content-type', '') or '').lower()
+                    if (
+                        _archive_org_identifier(original_history_url)
+                        and (
+                            _is_archive_org_login_response(response)
+                            or 'html' in response_content_type
+                        )
+                    ):
+                        response.close()
+                        raise requests.HTTPError(_archive_org_auth_required_message())
                     if 'vimm.net' in original_history_url and 'text/html' in response_content_type:
                         raise requests.HTTPError(
                             f"Vimm returned an HTML page instead of an archive (content-type={response_content_type})"
@@ -4210,6 +4265,8 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                     if archive_ext in {'.7z', '.zip', '.rar'} or _is_lolroms_url(url):
                         if _looks_like_html_or_challenge(dest_path):
                             _safe_remove_file(dest_path)
+                            if _archive_org_identifier(original_history_url):
+                                raise requests.HTTPError(_archive_org_auth_required_message())
                             raise requests.HTTPError(
                                 "Downloaded HTML/challenge content instead of archive payload"
                             )
@@ -4226,6 +4283,13 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                             logger.warning(
                                 f"Archive partiellement incomplète mais acceptée malgré l'écart de taille: {reason}"
                             )
+                    elif (
+                        _archive_org_identifier(original_history_url)
+                        and archive_ext not in {'.html', '.htm'}
+                        and _looks_like_html_or_challenge(dest_path)
+                    ):
+                        _safe_remove_file(dest_path)
+                        raise requests.HTTPError(_archive_org_auth_required_message())
                     # Le type annoncé seul ne suffit pas : certains hôtes servent de vrais fichiers en text/html
                     elif (
                         response is not None
@@ -4234,6 +4298,8 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                         and _looks_like_html_or_challenge(dest_path)
                     ):
                         _safe_remove_file(dest_path)
+                        if _archive_org_identifier(original_history_url):
+                            raise requests.HTTPError(_archive_org_auth_required_message())
                         raise requests.HTTPError(_("network_html_instead_of_game"))
 
                     if downloaded > 0 and downloaded != last_downloaded:

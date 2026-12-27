@@ -33,7 +33,7 @@ except Exception:
     pygame = None  # type: ignore
 
 # Version actuelle de l'application
-app_version = "2.7.2.0"
+app_version = "2.7.2.1"
 
 # Nombre de jours avant de proposer la mise à jour de la liste des jeux
 GAMELIST_UPDATE_DAYS = 1
@@ -265,6 +265,14 @@ CATALOG_SYNC_TIMEOUT_SEC = int(os.environ.get("RGSX_CATALOG_SYNC_TIMEOUT", "30")
 SCREENSCRAPER_PREVIEW_DELAY_SEC = float(os.environ.get("RGSX_SCREENSCRAPER_PREVIEW_DELAY", "1.0"))
 # ScreenScraper user account (Media Manager).
 SCREENSCRAPER_ACCOUNT_PATH = os.path.join(SAVE_FOLDER, "screenscraper_account.json")
+ARCHIVE_ORG_COOKIE_PATH = os.path.join(SAVE_FOLDER, "ArchiveOrgCookie.txt")
+archive_org_auth_in_progress = False
+archive_org_input_username = ""
+archive_org_input_password = ""
+archive_org_input_field = "username"
+archive_org_input_selected_key = (0, 0)
+archive_org_input_shift = False
+archive_org_input_return_state = "pause_settings_menu"
 # Endpoint returning the developer credentials, kept in memory for the session only.
 SCREENSCRAPER_CREDENTIALS_API_URL = os.environ.get(
     "RGSX_SCREENSCRAPER_CREDENTIALS_URL",
@@ -285,7 +293,6 @@ API_KEY_DEBRIDLINK_PATH = os.path.join(SAVE_FOLDER, "DebridLinkAPI.txt")
 API_KEY_REALDEBRID_PATH = os.path.join(SAVE_FOLDER, "RealDebridAPI.txt")
 API_KEY_PREMIUMIZE_PATH = os.path.join(SAVE_FOLDER, "PremiumizeAPI.txt")
 API_KEY_TORBOX_PATH = os.path.join(SAVE_FOLDER, "TorBoxAPI.txt")
-ARCHIVE_ORG_COOKIE_PATH = os.path.join(APP_FOLDER, "assets", "ArchiveOrgCookie.txt")
 
 
 

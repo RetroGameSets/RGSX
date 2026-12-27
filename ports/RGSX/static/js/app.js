@@ -3186,6 +3186,35 @@
                             <input type="password" id="setting-ss-password" value="" autocomplete="new-password"
                                    placeholder="${settings.screenscraper?.has_password ? '******' : escapeHtml(t('settings_screenscraper_not_set'))}">
                         </div>
+
+                        <h4 style="margin-top: 25px; margin-bottom: 15px; border-top: 1px solid #ddd; padding-top: 15px;">🌐 ${escapeHtml(t('menu_archive_org_account'))}</h4>
+                        <p style="margin-bottom: 12px;">${escapeHtml(t('web_archive_org_instructions'))}</p>
+                        <div id="archive-org-cookie-state" role="status" style="margin-bottom: 15px; font-weight: bold; color: ${settings.archive_org?.cookie_configured ? '#198754' : '#b02a37'};">
+                            ${settings.archive_org?.cookie_configured ? '✅ ' + escapeHtml(t('archive_org_cookie_present')) : '⚠️ ' + escapeHtml(t('web_archive_org_no_cookie'))}
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px;">
+                            <div>
+                                <label for="archive-org-email">${escapeHtml(t('archive_org_email'))}</label>
+                                <input type="email" id="archive-org-email" autocomplete="username" style="width: 100%;">
+                            </div>
+                            <div>
+                                <label for="archive-org-password">${escapeHtml(t('archive_org_password'))}</label>
+                                <input type="password" id="archive-org-password" autocomplete="new-password" style="width: 100%;">
+                            </div>
+                        </div>
+                        <button type="button" id="archive-org-login-btn" style="background: #007bff; color: white; border: none; padding: 10px 16px; border-radius: 5px; font-weight: bold; cursor: pointer;">
+                            🔐 ${escapeHtml(t('web_archive_org_sign_in'))}
+                        </button>
+                        <div style="margin-top: 18px; padding-top: 15px; border-top: 1px solid #ddd;">
+                            <label for="archive-org-cookie">${escapeHtml(t('web_archive_org_manual_cookie'))}</label>
+                            <textarea id="archive-org-cookie" rows="3" autocomplete="off" spellcheck="false"
+                                      placeholder="${escapeHtml(t('web_archive_org_cookie_placeholder'))}"
+                                      style="display: block; width: 100%; box-sizing: border-box; margin: 8px 0 12px;"></textarea>
+                            <button type="button" id="archive-org-save-cookie-btn" style="background: #6c757d; color: white; border: none; padding: 10px 16px; border-radius: 5px; font-weight: bold; cursor: pointer;">
+                                💾 ${escapeHtml(t('web_archive_org_save_cookie'))}
+                            </button>
+                        </div>
+                        <div id="archive-org-feedback" role="status" aria-live="polite" style="margin-top: 12px;"></div>
                         
                         <button id="save-settings-btn" style="width: 100%; background: linear-gradient(135deg, #28a745 0%, #20c997 100%); color: white; border: none; padding: 15px; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; margin-top: 10px;">
                             💾 ${t('web_settings_save')}
@@ -3201,9 +3230,90 @@
                 
                 // Attacher l'événement de sauvegarde au bouton
                 document.getElementById('save-settings-btn').addEventListener('click', saveSettings);
+                document.getElementById('archive-org-login-btn').addEventListener('click', loginArchiveOrg);
+                document.getElementById('archive-org-save-cookie-btn').addEventListener('click', saveManualArchiveOrgCookie);
                 
             } catch (error) {
                 container.innerHTML = `<p style="color:red;">${fetchErrorText(error)}</p>`;
+            }
+        }
+
+        function updateArchiveOrgCookieStatus(cookieConfigured) {
+            const status = document.getElementById('archive-org-cookie-state');
+            if (!status) return;
+            status.textContent = cookieConfigured
+                ? `✅ ${t('archive_org_cookie_present')}`
+                : `⚠️ ${t('web_archive_org_no_cookie')}`;
+            status.style.color = cookieConfigured ? '#198754' : '#b02a37';
+        }
+
+        function setArchiveOrgFeedback(message, isError = false) {
+            const feedback = document.getElementById('archive-org-feedback');
+            if (!feedback) return;
+            feedback.textContent = message;
+            feedback.style.color = isError ? '#b02a37' : '#198754';
+        }
+
+        async function loginArchiveOrg(event) {
+            const button = event?.currentTarget;
+            const email = document.getElementById('archive-org-email')?.value.trim() || '';
+            const passwordInput = document.getElementById('archive-org-password');
+            const password = passwordInput?.value || '';
+            if (!email || !password) {
+                setArchiveOrgFeedback(t('archive_org_account_required'), true);
+                return;
+            }
+
+            if (button) button.disabled = true;
+            try {
+                const response = await fetch('/api/archive-org/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    setArchiveOrgFeedback(data.error || t('archive_org_login_failed'), true);
+                    return;
+                }
+                updateArchiveOrgCookieStatus(data.archive_org?.cookie_configured === true);
+                setArchiveOrgFeedback(data.message || t('archive_org_login_success'));
+            } catch (error) {
+                setArchiveOrgFeedback(fetchErrorText(error), true);
+            } finally {
+                if (passwordInput) passwordInput.value = '';
+                if (button) button.disabled = false;
+            }
+        }
+
+        async function saveManualArchiveOrgCookie(event) {
+            const button = event?.currentTarget;
+            const cookieInput = document.getElementById('archive-org-cookie');
+            const cookie = cookieInput?.value || '';
+            if (!cookie.trim()) {
+                setArchiveOrgFeedback(t('web_archive_org_cookie_invalid'), true);
+                return;
+            }
+
+            if (button) button.disabled = true;
+            try {
+                const response = await fetch('/api/archive-org/cookie', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cookie })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    setArchiveOrgFeedback(data.error || t('web_archive_org_cookie_invalid'), true);
+                    return;
+                }
+                if (cookieInput) cookieInput.value = '';
+                updateArchiveOrgCookieStatus(data.archive_org?.cookie_configured === true);
+                setArchiveOrgFeedback(data.message || t('web_archive_org_cookie_saved'));
+            } catch (error) {
+                setArchiveOrgFeedback(fetchErrorText(error), true);
+            } finally {
+                if (button) button.disabled = false;
             }
         }
         

@@ -109,7 +109,7 @@ En son sürümü indirip arşivden çıkarın: [RGSX_full_latest.zip](https://gi
 - **Kontroller**: geçerli tuş atamalarını görüntüleyin veya klavye/kontrolcü tuşlarını yeniden atayın.
 - **Görünüm**: sekiz ızgara arasından seçim yapın (3×3, 3×4, 4×3, 4×4, 5×4, 6×4, 6×6 veya 8×6), arayüz ve alt bilgi yazı boyutlarını ayrı ayrı ayarlayın, yazı tipi (Pixel, Bell Centennial veya DejaVu Sans), arka plan teması ve Açık Mod seçin. Monitör seçimi yalnızca birden fazla ekran algılandığında görünür; pencere/tam ekran modu yalnızca Windows'ta vardır. Bilinmeyen uzantı uyarılarını da gizleyebilirsiniz.
 - **Scrap**: ScreenScraper kimlik bilgilerini düzenleyin, Medya Yöneticisi'ni açın ve ScreenScraper'ı açıp kapatın (**ScreenScraper'ı etkinleştir** / **ScreenScraper'ı devre dışı bırak**). Devre dışıyken Medya Yöneticisi engellenir, çalışan indirmeler iptal edilir ve önizleme paneli gizlenir. Seçim `rgsx_settings.json` içinde `screenscraper_disabled` olarak saklanır.
-- **Ayarlar**: arka plan müziği, sembolik bağlantı davranışı, otomatik arşivden çıkarma, ROM klasörü, en fazla eşzamanlı indirme sayısı, API anahtarı durumu ve bağlantı durumu. Açılışta web servisi ve Özel DNS seçenekleri Linux/Batocera'da kullanılabilir.
+- **Ayarlar**: arka plan müziği, sembolik bağlantı davranışı, otomatik arşivden çıkarma, ROM klasörü, en fazla eşzamanlı indirme sayısı, API anahtarı durumu, Archive.org hesabı girişi ve bağlantı durumu. Açılışta web servisi ve Özel DNS seçenekleri Linux/Batocera'da kullanılabilir.
 - **Destek**: tanılama araçları ve destek arşivi oluşturma.
 - **Çıkış**: RGSX'ten çıkın veya yeniden başlatın. Dil seçimi doğrudan ana menüdedir.
 
@@ -152,6 +152,10 @@ Eski JSON tabanlı depolamadan yükseltme sonrası ilk açılışta RGSX; indirm
 > - `TorBoxAPI.txt` – TorBox (isteğe bağlı): 1Fichier yedeği; ayarlıysa archive.org/HTTP ve torrent indirmeleri TorBox üzerinden CDN ile alınır (TorBox başarısız olursa doğrudan/qBittorrent kullanılır)
 > 
 > **Her dosya YALNIZCA anahtarı içermelidir, başka metin olmamalıdır.**
+
+### Archive.org Erişimi
+
+**Duraklat > Ayarlar > Archive.org hesabı** veya **Web Arayüzü > Ayarlar** bölümünden giriş yapın. RGSX, Archive.org'un HTTPS kimlik doğrulama API'sini kullanır ve parolayı değil yalnızca dönen oturum çerezlerini kaydeder. Her iki arayüzde de güncel tarayıcı `Cookie` başlığını API anahtarlarının yanındaki RGSX kayıt klasöründeki `ArchiveOrgCookie.txt` dosyasına yapıştırabilirsiniz. Çerez tarayıcıya geri gönderilmez; dosyayı gizli tutun. Eski `roms/ports/RGSX/assets/ArchiveOrgCookie.txt` dosyası mevcutsa RGSX başlangıçta kayıt klasörüne taşır.
 
 ### Oyun İndirme
 
@@ -252,6 +256,7 @@ RGSX, ağınızdaki herhangi bir cihazdan uzaktan oyunlara göz atmak ve indirme
 ├── images/                   # Sistem görselleri
 ├── media/                    # Oyun kapaklarının ve ekran görüntülerinin önbelleği
 ├── screenscraper_account.json # İsteğe bağlı ScreenScraper hesabı
+├── ArchiveOrgCookie.txt      # Archive.org oturum çerezi (gizli)
 ├── backup_old_rgsx/          # Taşıma sırasında arşivlenen eski dosyalar (varsa)
 ├── 1FichierAPI.txt           # 1Fichier API anahtarı
 ├── AllDebridAPI.txt          # AllDebrid API anahtarı
@@ -273,6 +278,7 @@ RGSX, ağınızdaki herhangi bir cihazdan uzaktan oyunlara göz atmak ve indirme
 | Oyun yok veya katalog boş mu? | **Oyunlar > Oyun Kataloğunu Yenile**'yi açın, ardından **Oyunlar > Platformları Filtrele**'yi ve desteklenmeyen sistemlerin görünürlük seçeneğini kontrol edin. **Ayarlar**'da yapılandırılmış ROM klasörünün doğru olduğunu doğrulayın. Senkronizasyon başarısız olursa Bağlantı Durumu'nu kontrol edin. |
 | Listede eksik sistemler mi var? | RGSX sistemleri emülatör yapılandırmasından bulur. **Oyunlar** altında desteklenmeyen sistemlerin görünürlüğünü açın ve platform filtresini kontrol edin. |
 | Katalog senkronizasyonu veya veritabanı yazma hatası | `/saves/ports/rgsx/` içinde boş disk alanını ve yazma izinlerini kontrol edin, ardından logları inceleyin. `rgsx.sqlite3` dosyasını yedeksiz silmeyin: geçmiş ve sahip olunan oyun kayıtları da bu dosyadadır. |
+| Archive.org giriş istiyor veya indirme başarısız | **Duraklat > Ayarlar > Archive.org hesabı** veya **Web Arayüzü > Ayarlar** bölümünden giriş yapın ya da `ArchiveOrgCookie.txt` dosyasını güncel tarayıcı `Cookie` başlığıyla yenileyin. Oturum çerezlerinin süresi dolar; dosyayı gizli tutun. |
 | Uygulama çöküyor | `/roms/ports/RGSX/logs/RGSX.log` (web sunucusu için `rgsx_web.log`) dosyasını kontrol edin. |
 | ScreenScraper hatası: hesap gerekli, 403 veya kota doldu | Kendi ScreenScraper girişinizi **Duraklat > Scrap** bölümünde girin. Geliştirici kimlik bilgileri oturum başına bir kez RGSX kimlik bilgisi servisinden alınır ve yalnızca bellekte tutulur. 403, kimlik bilgilerinin reddedildiği; kota hatası ise hesabınızın günlük limitinin dolduğu anlamına gelir. |
 | Oyun listesinde kapaklar eksik | ScreenScraper devre dışıysa önizleme paneli (kapak ve özet) gizlenir. **Duraklat > Scrap** bölümünden yeniden etkinleştirin. |

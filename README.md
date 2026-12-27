@@ -109,7 +109,7 @@ Download and extract the latest release: [RGSX_full_latest.zip](https://github.c
 - **Controls**: view the currently mapped actions or remap keyboard/controller inputs.
 - **Display**: choose from eight grids (3×3, 3×4, 4×3, 4×4, 5×4, 6×4, 6×6, or 8×6), adjust UI and footer font sizes separately, choose a font (Pixel, Bell Centennial, or DejaVu Sans), background theme, and Light Mode. Monitor selection appears only when multiple displays are detected; window/fullscreen mode is Windows-only. You can also hide unknown-extension warnings.
 - **Scrap**: edit ScreenScraper credentials, open the Media Manager, and turn ScreenScraper on or off (**Enable ScreenScraper** / **Disable ScreenScraper**). While it is off, the Media Manager is blocked, running downloads are cancelled, and the preview panel is hidden. The choice is stored as `screenscraper_disabled` in `rgsx_settings.json`.
-- **Settings**: background music, symlink behavior, automatic extraction, ROM folder, maximum simultaneous downloads, API-key status, and connection status. Web service at boot and Custom DNS are available on Linux/Batocera.
+- **Settings**: background music, symlink behavior, automatic extraction, ROM folder, maximum simultaneous downloads, API-key status, Archive.org account sign-in, and connection status. Web service at boot and Custom DNS are available on Linux/Batocera.
 - **Support**: diagnostic tools and support archive generation.
 - **Quit**: quit or restart RGSX. Language selection is directly in the root menu.
 
@@ -152,6 +152,10 @@ On the first launch after upgrading from the former JSON-based storage, RGSX imp
 > - `TorBoxAPI.txt` – TorBox (optional): 1Fichier fallback, and when set, archive.org/HTTP and torrent downloads are sent to TorBox and fetched from its CDN (falls back to direct/qBittorrent if TorBox fails)
 > 
 > **Each file must contain ONLY the key, no extra text.**
+
+### Archive.org Access
+
+Sign in from **Pause > Settings > Archive.org account** or **Web UI > Settings**. RGSX uses Archive.org's HTTPS authentication API and stores only the returned session cookies, never the password. Either settings page also lets you paste a current browser `Cookie` header into `ArchiveOrgCookie.txt` in the RGSX save folder, alongside the API-key files. The cookie is never sent back to the browser; keep the file private. If the legacy `roms/ports/RGSX/assets/ArchiveOrgCookie.txt` file is still present on an existing installation, RGSX migrates it to the save folder at startup.
 
 ### Downloading Games
 
@@ -252,6 +256,7 @@ RGSX includes a web interface that launched automatically when using RGSX for re
 ├── images/                   # System images
 ├── media/                    # Cached game covers and screenshots
 ├── screenscraper_account.json # Optional ScreenScraper account
+├── ArchiveOrgCookie.txt      # Private Archive.org session cookie
 ├── backup_old_rgsx/          # Legacy files archived during migration, if present
 ├── 1FichierAPI.txt           # 1Fichier API key
 ├── AllDebridAPI.txt          # AllDebrid API key
@@ -273,6 +278,7 @@ The `-wal` and `-shm` files that may appear beside `rgsx.sqlite3` are temporary 
 | No games or empty catalog? | Open **Games > Refresh Game Catalog**, then check **Games > Filter Platforms** and the unsupported-systems visibility option. In **Settings**, confirm the configured ROM folder is correct. Check Connection Status if synchronization fails. |
 | Missing systems on the list? | RGSX discovers systems from the emulator configuration. Enable unsupported-system visibility under **Games** and check the platform filter. |
 | Catalog sync or database write failure | Check available disk space and write permissions in `/saves/ports/rgsx/`, then inspect the logs. Do not delete `rgsx.sqlite3` without a backup: it also contains history and owned-game records. |
+| Archive.org asks for a login or downloads fail | Sign in via **Pause > Settings > Archive.org account** or **Web UI > Settings**, or update `ArchiveOrgCookie.txt` with a current browser `Cookie` header. Session cookies expire; keep this file private. |
 | App crashes | Check `/roms/ports/RGSX/logs/RGSX.log` (and `rgsx_web.log` for the web server). |
 | Layout change not applied | Restart RGSX after changing layout |
 | Covers missing from the game list | If ScreenScraper is disabled, the preview panel (cover and synopsis) is hidden. Re-enable it in **Pause > Scrap**. |

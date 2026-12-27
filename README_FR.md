@@ -109,7 +109,7 @@ Télécharger et extraire la dernière release : [RGSX_full_latest.zip](https://
 - **Contrôles** : consulter l'aide des commandes actuellement assignées ou remapper clavier/manette.
 - **Affichage** : choisir parmi huit grilles (3×3, 3×4, 4×3, 4×4, 5×4, 6×4, 6×6 ou 8×6), régler séparément la taille de police de l'interface et du pied de page, choisir la police (Pixel, Bell Centennial ou DejaVu Sans), le thème d'arrière-plan et le mode léger. Le choix du moniteur n'apparaît que si plusieurs écrans sont détectés ; le mode fenêtre/plein écran est réservé à Windows. Le menu permet aussi de masquer l'avertissement d'extension inconnue.
 - **Scrap** : modifier les identifiants ScreenScraper, ouvrir le Gestionnaire de médias et activer ou désactiver ScreenScraper (**Activer ScreenScraper** / **Désactiver ScreenScraper**). Quand il est désactivé, le Gestionnaire de médias est bloqué, les téléchargements en cours sont annulés et le panneau d'aperçu est masqué. Le choix est enregistré dans `screenscraper_disabled` de `rgsx_settings.json`.
-- **Paramètres** : musique, comportement des liens symboliques, extraction automatique, dossier ROMs, nombre maximal de téléchargements simultanés, statut des clés API et état des connexions. Le service Web au démarrage et le DNS personnalisé sont proposés sous Linux/Batocera.
+- **Paramètres** : musique, comportement des liens symboliques, extraction automatique, dossier ROMs, nombre maximal de téléchargements simultanés, statut des clés API, connexion au compte Archive.org et état des connexions. Le service Web au démarrage et le DNS personnalisé sont proposés sous Linux/Batocera.
 - **Support** : outils de diagnostic et génération d'une archive de support.
 - **Quitter** : quitter ou redémarrer RGSX. La langue se choisit directement depuis le menu racine.
 
@@ -155,6 +155,10 @@ Lors du premier lancement après la migration depuis l'ancien stockage JSON, RGS
 > - `TorBoxAPI.txt` – TorBox (optionnel) : fallback 1Fichier ; si présente, les téléchargements archive.org/HTTP et torrent passent par TorBox puis son CDN (retour au direct/qBittorrent si TorBox échoue)
 > 
 > **Chaque fichier doit contenir UNIQUEMENT la clé, sans texte supplémentaire.**
+
+### Accès à Archive.org
+
+Connectez-vous depuis **Pause > Paramètres > Compte Archive.org** ou **Interface Web > Paramètres**. RGSX utilise l'API HTTPS d'Archive.org et enregistre uniquement les cookies de session reçus, jamais le mot de passe. Ces deux interfaces permettent aussi de coller un en-tête `Cookie` actuel du navigateur dans `ArchiveOrgCookie.txt`, dans le dossier de sauvegarde RGSX à côté des clés API. Le cookie n'est jamais renvoyé au navigateur : gardez le fichier privé. Si l'ancien fichier `roms/ports/RGSX/assets/ArchiveOrgCookie.txt` est encore présent, RGSX le migre au démarrage vers le dossier de sauvegarde.
 
 ### Télécharger des jeux
 
@@ -255,6 +259,7 @@ RGSX inclut une interface web qui se lance automatiquement quand vous utilisez R
 ├── images/                   # Images des systèmes
 ├── media/                    # Cache des pochettes et captures d'écran des jeux
 ├── screenscraper_account.json # Compte ScreenScraper facultatif
+├── ArchiveOrgCookie.txt      # Cookie de session Archive.org (privé)
 ├── backup_old_rgsx/          # Anciennes données archivées lors de la migration (si présentes)
 ├── 1FichierAPI.txt           # Clé API 1Fichier
 ├── AllDebridAPI.txt          # Clé API AllDebrid
@@ -276,6 +281,7 @@ Les fichiers `-wal` et `-shm` éventuellement visibles à côté de `rgsx.sqlite
 | Aucun jeu ou catalogue vide ? | Ouvrez **Jeux > Actualiser le catalogue**, puis vérifiez **Jeux > Filtrer les plateformes** et l'option d'affichage des systèmes non supportés. Dans **Paramètres**, vérifiez aussi que le dossier ROMs configuré est le bon. Consultez le statut de connexion si la synchronisation échoue. |
 | Des systèmes manquent dans la liste ? | RGSX détecte les systèmes de la configuration de l'émulateur. Activez l'affichage des systèmes non supportés dans **Jeux** et vérifiez le filtre des plateformes. |
 | Échec de synchronisation ou erreur d'écriture de la base | Vérifiez l'espace disque et les droits d'écriture dans `/saves/ports/rgsx/`, puis consultez les journaux. Ne supprimez pas `rgsx.sqlite3` sans en avoir fait une copie : elle contient aussi l'historique et les jeux détectés comme possédés. |
+| Archive.org demande une connexion ou le téléchargement échoue | Connectez-vous dans **Pause > Paramètres > Compte Archive.org** ou **Interface Web > Paramètres**, ou mettez à jour `ArchiveOrgCookie.txt` avec un en-tête `Cookie` actuel du navigateur. Les cookies expirent ; gardez ce fichier privé. |
 | L'application crash | Vérifiez `/roms/ports/RGSX/logs/RGSX.log` (et `rgsx_web.log` pour le serveur Web). |
 | Changement de layout non appliqué | Redémarrez RGSX après modification du layout |
 | Erreur ScreenScraper : compte requis, 403 ou quota atteint | Saisissez votre propre identifiant ScreenScraper dans **Pause > Scrap**. Les identifiants développeur sont récupérés une fois par session auprès du service d'identifiants RGSX et gardés uniquement en mémoire. Une erreur 403 signifie que les identifiants ont été refusés ; une erreur de quota signifie que la limite journalière de votre compte est atteinte. |

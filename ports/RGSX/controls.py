@@ -9,6 +9,7 @@ import threading
 import logging
 import config
 import catalog_sync
+from archive_org import ArchiveOrgAuthenticationError, authenticate_archive_org_account
 from config import REPEAT_DELAY, REPEAT_INTERVAL, REPEAT_ACTION_DEBOUNCE, CONTROLS_CONFIG_PATH, Game
 from display import draw_validation_transition, show_toast, SCREENSCRAPER_KEYBOARD_LAYOUT
 from network import download_rom, download_from_1fichier, is_1fichier_url, request_cancel, cleanup_torrent_temp, stop_active_seeder, progress_queues
@@ -575,6 +576,7 @@ VALID_STATES = [
     "pause_connection_status",  # sous-menu Connection status (statut accès sites)
     "media_manager",            # Settings > Media Manager (image download)
     "screenscraper_input",      # Scrap > ScreenScraper username/password
+    "archive_org_input",        # Settings > Archive.org email/password
     # Nouveaux menus historique
     "history_game_options",     # menu options pour un jeu de l'historique
     "history_show_folder",      # afficher le dossier de téléchargement
@@ -614,6 +616,7 @@ def should_open_pause_menu(menu_state: str | None) -> bool:
         "reload_games_data",
         "reset_settings_confirm",
         "screenscraper_input",
+        "archive_org_input",
         "media_manager",
         "game_info",
         "language_select",
@@ -1174,6 +1177,50 @@ def _save_screenscraper_account():
         config.needs_redraw = True
 
     threading.Thread(target=check_login, daemon=True).start()
+
+
+def _save_archive_org_account() -> bool:
+    """Fetch the Archive.org cookie without persisting the entered password."""
+    email = str(getattr(config, "archive_org_input_username", "")).strip()
+    password = str(getattr(config, "archive_org_input_password", ""))
+    if not email or not password:
+        config.popup_message = _("archive_org_account_required")
+        config.popup_timer = 4000
+        return False
+    if getattr(config, "archive_org_auth_in_progress", False):
+        config.popup_message = _("archive_org_login_pending")
+        config.popup_timer = 3000
+        return False
+
+    config.archive_org_auth_in_progress = True
+    config.popup_message = _("archive_org_login_pending")
+    config.popup_timer = 30000
+    config.archive_org_input_username = ""
+    config.archive_org_input_password = ""
+    config.needs_redraw = True
+
+    def authenticate():
+        try:
+            authenticate_archive_org_account(email, password)
+            config.popup_message = _("archive_org_login_success")
+        except ArchiveOrgAuthenticationError as exc:
+            logger.warning("Archive.org authentication failed (%s)", exc.kind)
+            message_keys = {
+                "missing_credentials": "archive_org_account_required",
+                "invalid_credentials": "archive_org_login_failed",
+                "authentication_rejected": "archive_org_login_failed",
+                "network": "archive_org_network_error",
+                "invalid_response": "archive_org_response_error",
+                "storage": "archive_org_storage_error",
+            }
+            config.popup_message = _(message_keys.get(exc.kind, "archive_org_login_failed"))
+        finally:
+            config.archive_org_auth_in_progress = False
+            config.popup_timer = 5000
+            config.needs_redraw = True
+
+    threading.Thread(target=authenticate, daemon=True).start()
+    return True
 
 
 def _get_platform_id(platform) -> str:
@@ -3488,30 +3535,33 @@ def handle_controls(event, sources, joystick, screen):
         elif config.menu_state == "pause_settings_menu":
             sel = getattr(config, 'pause_settings_selection', 0)
             # Les options API et statut suivent les réglages système.
-            total = 8  # Windows: 5 settings, API keys, connection status, back
+            total = 9  # Windows: 5 settings, API keys, Archive.org, connection status, back
             auto_extract_index = 2
             roms_folder_index = 3
             max_dl_index = 4
             web_service_index = -1
             custom_dns_index = -1
             api_keys_index = 5
-            connection_status_index = 6
-            back_index = 7
+            archive_org_index = 6
+            connection_status_index = 7
+            back_index = 8
 
             if config.OPERATING_SYSTEM == "Linux":
-                total = 10
+                total = 11
                 web_service_index = 5
                 custom_dns_index = 6
                 api_keys_index = 7
-                connection_status_index = 8
-                back_index = 9
+                archive_org_index = 8
+                connection_status_index = 9
+                back_index = 10
                 if config.IS_DARKOS:
                     # No custom DNS entry on dArkOS (see draw_pause_settings_menu)
-                    total = 9
                     custom_dns_index = -1
                     api_keys_index = 6
-                    connection_status_index = 7
-                    back_index = 8
+                    total = 10
+                    archive_org_index = 7
+                    connection_status_index = 8
+                    back_index = 9
             
             if is_input_matched(event, "up"):
                 config.pause_settings_selection = (sel - 1) % total
@@ -3635,6 +3685,15 @@ def handle_controls(event, sources, joystick, screen):
                 elif sel == api_keys_index and is_input_matched(event, "confirm"):
                     config.menu_state = "pause_api_keys_status"
                     config.needs_redraw = True
+                elif sel == archive_org_index and is_input_matched(event, "confirm"):
+                    config.archive_org_input_username = ""
+                    config.archive_org_input_password = ""
+                    config.archive_org_input_field = "username"
+                    config.archive_org_input_selected_key = (0, 0)
+                    config.archive_org_input_shift = False
+                    config.archive_org_input_return_state = "pause_settings_menu"
+                    config.menu_state = "archive_org_input"
+                    config.needs_redraw = True
                 # Option Connection Status
                 elif sel == connection_status_index and is_input_matched(event, "confirm"):
                     start_connection_status_check(force=True)
@@ -3668,15 +3727,18 @@ def handle_controls(event, sources, joystick, screen):
                 config.last_state_change_time = pygame.time.get_ticks()
                 config.needs_redraw = True
 
-        elif config.menu_state == "screenscraper_input":
-            row, col = getattr(config, 'ss_input_selected_key', (0, 0))
+        elif config.menu_state in {"screenscraper_input", "archive_org_input"}:
+            is_archive_org_input = config.menu_state == "archive_org_input"
+            input_prefix = "archive_org_input" if is_archive_org_input else "ss_input"
+            row, col = getattr(config, f"{input_prefix}_selected_key", (0, 0))
             rows, cols = len(SCREENSCRAPER_KEYBOARD_LAYOUT), len(SCREENSCRAPER_KEYBOARD_LAYOUT[0])
-            field_name = "ss_input_" + config.ss_input_field
+            input_field = getattr(config, f"{input_prefix}_field", "username")
+            field_name = f"{input_prefix}_{input_field}"
             value = str(getattr(config, field_name, ""))
             keyboard_handled = False
             if event.type == pygame.KEYDOWN and not getattr(config, "joystick", False):
                 if event.key == pygame.K_TAB:
-                    config.ss_input_field = "password" if config.ss_input_field == "username" else "username"
+                    setattr(config, f"{input_prefix}_field", "password" if input_field == "username" else "username")
                     keyboard_handled = True
                 elif event.key == pygame.K_BACKSPACE:
                     setattr(config, field_name, value[:-1])
@@ -3689,38 +3751,51 @@ def handle_controls(event, sources, joystick, screen):
 
             if not keyboard_handled:
                 if getattr(config, "joystick", False) and is_input_matched(event, "up"):
-                    config.ss_input_selected_key = ((row - 1) % rows, col)
+                    setattr(config, f"{input_prefix}_selected_key", ((row - 1) % rows, col))
                 elif getattr(config, "joystick", False) and is_input_matched(event, "down"):
-                    config.ss_input_selected_key = ((row + 1) % rows, col)
+                    setattr(config, f"{input_prefix}_selected_key", ((row + 1) % rows, col))
                 elif getattr(config, "joystick", False) and is_input_matched(event, "left"):
-                    config.ss_input_selected_key = (row, (col - 1) % cols)
+                    setattr(config, f"{input_prefix}_selected_key", (row, (col - 1) % cols))
                 elif getattr(config, "joystick", False) and is_input_matched(event, "right"):
-                    config.ss_input_selected_key = (row, (col + 1) % cols)
+                    setattr(config, f"{input_prefix}_selected_key", (row, (col + 1) % cols))
                 elif is_input_matched(event, "confirm") and getattr(config, "joystick", False):
                     char = SCREENSCRAPER_KEYBOARD_LAYOUT[row][col]
-                    setattr(config, field_name, value + (char.upper() if config.ss_input_shift else char))
+                    shift = getattr(config, f"{input_prefix}_shift", False)
+                    setattr(config, field_name, value + (char.upper() if shift else char))
                 elif event.type != pygame.KEYDOWN and is_input_matched(event, "page_up"):
                     setattr(config, field_name, value[:-1])
                 elif event.type != pygame.KEYDOWN and is_input_matched(event, "page_down"):
                     setattr(config, field_name, value + " ")
                 elif event.type != pygame.KEYDOWN and (is_input_matched(event, "delete") or is_input_matched(event, "space")):
-                    config.ss_input_field = "password" if config.ss_input_field == "username" else "username"
+                    setattr(config, f"{input_prefix}_field", "password" if input_field == "username" else "username")
                 elif is_input_matched(event, "delete"):
                     setattr(config, field_name, value[:-1])
                 elif is_input_matched(event, "space"):
                     setattr(config, field_name, value + " ")
                 elif is_input_matched(event, "filter"):
-                    config.ss_input_shift = not config.ss_input_shift
+                    setattr(config, f"{input_prefix}_shift", not getattr(config, f"{input_prefix}_shift", False))
                 elif is_input_matched(event, "page_up") or is_input_matched(event, "page_down"):
-                    config.ss_input_field = "password" if config.ss_input_field == "username" else "username"
+                    setattr(config, f"{input_prefix}_field", "password" if input_field == "username" else "username")
                 elif is_input_matched(event, "history") or (
                     not getattr(config, "joystick", False) and is_input_matched(event, "confirm")
                 ):
-                    _save_screenscraper_account()
-                    config.menu_state = validate_menu_state(getattr(config, "ss_input_return_state", "pause_scrap_menu"))
-                    config.last_state_change_time = pygame.time.get_ticks()
+                    if is_archive_org_input:
+                        saved = _save_archive_org_account()
+                    else:
+                        _save_screenscraper_account()
+                        saved = True
+                    if saved:
+                        config.menu_state = validate_menu_state(
+                            getattr(config, f"{input_prefix}_return_state", "pause_scrap_menu")
+                        )
+                        config.last_state_change_time = pygame.time.get_ticks()
                 elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
-                    config.menu_state = validate_menu_state(getattr(config, "ss_input_return_state", "pause_scrap_menu"))
+                    if is_archive_org_input:
+                        config.archive_org_input_username = ""
+                        config.archive_org_input_password = ""
+                    config.menu_state = validate_menu_state(
+                        getattr(config, f"{input_prefix}_return_state", "pause_scrap_menu")
+                    )
                     config.last_state_change_time = pygame.time.get_ticks()
             config.needs_redraw = True
 

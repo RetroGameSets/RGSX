@@ -9,3 +9,4 @@ windows/logs/
 .venv/
 .idea
 .DS_Store
+ports/RGSX/tests/*

@@ -136,6 +136,7 @@ def _preseed_windows_profile() -> None:
             "General\\StartMinimized": "true",
             "General\\MinimizeToTray": "true",
             "General\\CloseToTray": "true",
+            "Advanced\\updateCheck": "false",
             # Evite le popup "Torrent file association" au premier lancement.
             # Certaines versions utilisent la clé historiquement mal orthographiée.
             "Win32\\NeverCheckFileAssocation": "true",
