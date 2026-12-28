@@ -9,14 +9,19 @@ import threading
 import logging
 import config
 import catalog_sync
-from archive_org import ArchiveOrgAuthenticationError, authenticate_archive_org_account
+from archive_org import (
+    ArchiveOrgAuthenticationError,
+    authenticate_archive_org_account,
+    load_archive_org_cookie,
+)
 from config import REPEAT_DELAY, REPEAT_INTERVAL, REPEAT_ACTION_DEBOUNCE, CONTROLS_CONFIG_PATH, Game
 from display import draw_validation_transition, show_toast, SCREENSCRAPER_KEYBOARD_LAYOUT
+from api_key_validation import API_KEY_PROVIDERS, validate_api_key
 from network import download_rom, download_from_1fichier, is_1fichier_url, request_cancel, cleanup_torrent_temp, stop_active_seeder, progress_queues
 from utils import (
     load_games, clear_games_cache, check_extension_before_download, is_extension_supported,
     load_extensions_json, play_random_music, sanitize_filename,
-    save_music_config, load_api_keys, _get_dest_folder_name,
+    save_music_config, load_api_keys, save_api_keys, _get_dest_folder_name,
     extract_zip, extract_rar, extract_7z, find_file_with_or_without_extension, find_matching_files, toggle_web_service_at_boot, check_web_service_status,
     restart_application, generate_support_zip, load_sources,
     ensure_download_provider_keys, missing_all_provider_keys, build_provider_paths_string,
@@ -42,6 +47,7 @@ from accessibility import save_accessibility_settings
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+_API_CREDENTIAL_STATUS_LOCK = threading.Lock()
 
 # Extensions d'archives pour lesquelles on ignore l'avertissement d'extension non supportée
 ARCHIVE_EXTENSIONS = {'.zip', '.7z', '.rar', '.tar', '.gz', '.xz', '.bz2'}
@@ -577,6 +583,7 @@ VALID_STATES = [
     "media_manager",            # Settings > Media Manager (image download)
     "screenscraper_input",      # Scrap > ScreenScraper username/password
     "archive_org_input",        # Settings > Archive.org email/password
+    "api_key_input",            # API key editor
     # Nouveaux menus historique
     "history_game_options",     # menu options pour un jeu de l'historique
     "history_show_folder",      # afficher le dossier de téléchargement
@@ -617,6 +624,7 @@ def should_open_pause_menu(menu_state: str | None) -> bool:
         "reset_settings_confirm",
         "screenscraper_input",
         "archive_org_input",
+        "api_key_input",
         "media_manager",
         "game_info",
         "language_select",
@@ -874,6 +882,24 @@ def is_input_matched(event, action_name):
             return event.key == keyboard_fallback[action_name]
     
     return False
+
+
+def _allows_modified_text_input(event, allow_altgr=False):
+    modifiers = getattr(event, "mod", 0)
+    if not modifiers & (pygame.KMOD_CTRL | pygame.KMOD_ALT):
+        return True
+    altgr_modifiers = getattr(pygame, "KMOD_RALT", 0) | getattr(pygame, "KMOD_MODE", 0)
+    return allow_altgr and bool(modifiers & altgr_modifiers)
+
+
+def _is_altgr_key_event(event):
+    return event.type == pygame.KEYDOWN and event.key == pygame.K_RALT
+
+
+def _should_close_text_input(event):
+    if _is_altgr_key_event(event):
+        return False
+    return is_input_matched(event, "cancel") or is_input_matched(event, "start")
 
 
 def is_global_search_input_matched(event, action_name):
@@ -1144,6 +1170,134 @@ def _get_search_input_char(event) -> str | None:
     return None
 
 
+def _set_api_credential_status(name, state, detail=""):
+    with _API_CREDENTIAL_STATUS_LOCK:
+        statuses = dict(getattr(config, "api_credential_validation_status", {}) or {})
+        statuses[name] = {"state": state, "detail": str(detail or "")[:100]}
+        generations = dict(getattr(config, "api_credential_validation_generations", {}) or {})
+        generations[name] = int(generations.get(name, 0)) + 1
+        config.api_credential_validation_status = statuses
+        config.api_credential_validation_generations = generations
+    config.needs_redraw = True
+
+
+def _begin_api_credential_check(name, force=False):
+    with _API_CREDENTIAL_STATUS_LOCK:
+        statuses = dict(getattr(config, "api_credential_validation_status", {}) or {})
+        current = statuses.get(name) or {}
+        if current.get("state") == "checking" and not force:
+            return None
+
+        generations = dict(getattr(config, "api_credential_validation_generations", {}) or {})
+        generation = int(generations.get(name, 0)) + 1
+        generations[name] = generation
+        statuses[name] = {"state": "checking", "detail": ""}
+        config.api_credential_validation_status = statuses
+        config.api_credential_validation_generations = generations
+    config.needs_redraw = True
+    return generation
+
+
+def _finish_api_credential_check(name, generation, state, detail=""):
+    with _API_CREDENTIAL_STATUS_LOCK:
+        generations = getattr(config, "api_credential_validation_generations", {}) or {}
+        if generations.get(name) != generation:
+            return
+        statuses = dict(getattr(config, "api_credential_validation_status", {}) or {})
+        statuses[name] = {"state": state, "detail": str(detail or "")[:100]}
+        config.api_credential_validation_status = statuses
+    config.needs_redraw = True
+
+
+def _refresh_api_credential_presence():
+    keys = load_api_keys()
+    config.api_credential_presence = {
+        provider: bool(keys.get(provider))
+        for provider, _label in API_KEY_PROVIDERS
+    }
+    for provider, _label in API_KEY_PROVIDERS:
+        if not config.api_credential_presence[provider]:
+            _set_api_credential_status(provider, "missing")
+        elif keys.get("reloaded"):
+            _set_api_credential_status(provider, "untested")
+    import screenscraper
+    username, password = screenscraper.load_account()
+    config.screenscraper_account_username = username
+    config.api_credential_presence["screenscraper"] = bool(username and password)
+    config.api_credential_presence["archive_org"] = bool(load_archive_org_cookie())
+
+
+def _start_api_key_validation(provider):
+    keys = load_api_keys(force=True)
+    api_key = str(keys.get(provider) or "").strip()
+    if not api_key:
+        _set_api_credential_status(provider, "missing")
+        return
+
+    generation = _begin_api_credential_check(provider)
+    if generation is None:
+        return
+
+    def check_key():
+        result = validate_api_key(provider, api_key)
+        _finish_api_credential_check(
+            provider,
+            generation,
+            "ok" if result.valid else "error",
+            "" if result.valid else result.code,
+        )
+        logger.info("API key validation completed for %s: valid=%s", provider, result.valid)
+
+    threading.Thread(target=check_key, daemon=True).start()
+
+
+def _start_screenscraper_account_validation(show_feedback=False, force=False):
+    import screenscraper
+
+    username, password = screenscraper.load_account()
+    config.api_credential_presence["screenscraper"] = bool(username and password)
+    if not (username and password):
+        _set_api_credential_status("screenscraper", "missing")
+        if show_feedback:
+            config.popup_message = _("screenscraper_account_required")
+            config.popup_timer = 4000
+            config.needs_redraw = True
+        return
+
+    generation = _begin_api_credential_check("screenscraper", force=force)
+    if generation is None:
+        return
+
+    def check_login():
+        try:
+            remaining, max_per_day = screenscraper.get_user_info() or ("?", "?")
+            _finish_api_credential_check("screenscraper", generation, "ok")
+            if show_feedback:
+                config.popup_message = _("screenscraper_login_ok").format(remaining, max_per_day)
+        except screenscraper.ScreenScraperError as exc:
+            detail = str(exc) or exc.kind
+            _finish_api_credential_check("screenscraper", generation, "error", detail)
+            logger.warning("ScreenScraper login check failed: %s", exc.kind)
+            if show_feedback:
+                messages = {
+                    "account_required": "screenscraper_account_required",
+                    "auth": "screenscraper_login_failed",
+                    "config": "screenscraper_dev_credentials_missing",
+                    "quota": "media_quota_exhausted",
+                    "rate_limited": "screenscraper_rate_limited",
+                }
+                config.popup_message = (
+                    _(messages[exc.kind])
+                    if exc.kind in messages
+                    else _("media_error").format(exc.kind)
+                )
+        if show_feedback:
+            config.popup_timer = 4000
+            config.needs_redraw = True
+
+    threading.Thread(target=check_login, daemon=True).start()
+
+
 def _save_screenscraper_account():
     """Save both ScreenScraper credentials and check the account in the background."""
     import screenscraper
@@ -1156,27 +1310,13 @@ def _save_screenscraper_account():
         config.popup_message = _("screenscraper_save_error")
         config.popup_timer = 4000
         return
+    config.screenscraper_account_username = username
+    config.api_credential_presence["screenscraper"] = bool(username and password)
     if not (username and password):
+        _set_api_credential_status("screenscraper", "missing")
         return
 
-    def check_login():
-        try:
-            remaining, max_per_day = screenscraper.get_user_info() or ("?", "?")
-            config.popup_message = _("screenscraper_login_ok").format(remaining, max_per_day)
-        except screenscraper.ScreenScraperError as exc:
-            logger.warning(f"ScreenScraper login check failed: {exc.kind} ({exc})")
-            messages = {
-                "account_required": "screenscraper_account_required",
-                "auth": "screenscraper_login_failed",
-                "config": "screenscraper_dev_credentials_missing",
-                "quota": "media_quota_exhausted",
-                "rate_limited": "screenscraper_rate_limited",
-            }
-            config.popup_message = _(messages[exc.kind]) if exc.kind in messages else _("media_error").format(exc.kind)
-        config.popup_timer = 4000
-        config.needs_redraw = True
-
-    threading.Thread(target=check_login, daemon=True).start()
+    _start_screenscraper_account_validation(show_feedback=True, force=True)
 
 
 def _save_archive_org_account() -> bool:
@@ -1193,6 +1333,7 @@ def _save_archive_org_account() -> bool:
         return False
 
     config.archive_org_auth_in_progress = True
+    generation = _begin_api_credential_check("archive_org", force=True)
     config.popup_message = _("archive_org_login_pending")
     config.popup_timer = 30000
     config.archive_org_input_username = ""
@@ -1202,8 +1343,11 @@ def _save_archive_org_account() -> bool:
     def authenticate():
         try:
             authenticate_archive_org_account(email, password)
+            _finish_api_credential_check("archive_org", generation, "ok")
+            config.api_credential_presence["archive_org"] = True
             config.popup_message = _("archive_org_login_success")
         except ArchiveOrgAuthenticationError as exc:
+            _finish_api_credential_check("archive_org", generation, "error", exc.kind)
             logger.warning("Archive.org authentication failed (%s)", exc.kind)
             message_keys = {
                 "missing_credentials": "archive_org_account_required",
@@ -3039,42 +3183,54 @@ def handle_controls(event, sources, joystick, screen):
                 config.needs_redraw = True
             elif is_input_matched(event, "confirm"):
                 choice = config.selected_option
-                if choice == 0:  # Games submenu
+                if choice == 0:  # API keys and accounts
+                    _refresh_api_credential_presence()
+                    config.api_keys_status_selection = max(
+                        0,
+                        min(
+                            getattr(config, "api_keys_status_selection", 0),
+                            len(API_KEY_PROVIDERS) + 1,
+                        ),
+                    )
+                    config.menu_state = "pause_api_keys_status"
+                    config.last_state_change_time = pygame.time.get_ticks()
+                    config.needs_redraw = True
+                elif choice == 1:  # Games submenu
                     config.menu_state = "pause_games_menu"
                     if not hasattr(config, 'pause_games_selection'):
                         config.pause_games_selection = 0
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 1:  # Language selector direct
+                elif choice == 2:  # Language selector direct
                     config.menu_state = "language_select"
                     config.previous_menu_state = "pause_menu"
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 2:  # Controls submenu
+                elif choice == 3:  # Controls submenu
                     config.menu_state = "pause_controls_menu"
                     if not hasattr(config, 'pause_controls_selection'):
                         config.pause_controls_selection = 0
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 3:  # Display submenu
+                elif choice == 4:  # Display submenu
                     config.menu_state = "pause_display_menu"
                     if not hasattr(config, 'pause_display_selection'):
                         config.pause_display_selection = 0
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 4:  # Scrap submenu
+                elif choice == 5:  # Scrap submenu
                     config.menu_state = "pause_scrap_menu"
                     if not hasattr(config, 'pause_scrap_selection'):
                         config.pause_scrap_selection = 0
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 5:  # Settings submenu
+                elif choice == 6:  # Settings submenu
                     config.menu_state = "pause_settings_menu"
                     if not hasattr(config, 'pause_settings_selection'):
                         config.pause_settings_selection = 0
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
-                elif choice == 6:  # Support
+                elif choice == 7:  # Support
                     success, message, zip_path = generate_support_zip()
                     if success:
                         config.support_zip_path = zip_path
@@ -3083,12 +3239,6 @@ def handle_controls(event, sources, joystick, screen):
                         config.support_zip_path = None
                         config.support_zip_error = message
                     config.menu_state = "support_dialog"
-                    config.last_state_change_time = pygame.time.get_ticks()
-                    config.needs_redraw = True
-                elif choice == 7:  # Reset default settings (delete file + restart)
-                    config.previous_menu_state = "pause_menu"
-                    config.menu_state = "reset_settings_confirm"
-                    config.reset_settings_confirm_selection = 0  # 0=No, 1=Yes
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
                 elif choice == 8:  # Quit submenu
@@ -3535,33 +3685,30 @@ def handle_controls(event, sources, joystick, screen):
         elif config.menu_state == "pause_settings_menu":
             sel = getattr(config, 'pause_settings_selection', 0)
             # Les options API et statut suivent les réglages système.
-            total = 9  # Windows: 5 settings, API keys, Archive.org, connection status, back
+            total = 8  # Windows: 5 settings, connection status, reset, back
             auto_extract_index = 2
             roms_folder_index = 3
             max_dl_index = 4
             web_service_index = -1
             custom_dns_index = -1
-            api_keys_index = 5
-            archive_org_index = 6
-            connection_status_index = 7
-            back_index = 8
+            connection_status_index = 5
+            reset_settings_index = 6
+            back_index = 7
 
             if config.OPERATING_SYSTEM == "Linux":
-                total = 11
+                total = 10
                 web_service_index = 5
                 custom_dns_index = 6
-                api_keys_index = 7
-                archive_org_index = 8
-                connection_status_index = 9
-                back_index = 10
+                connection_status_index = 7
+                reset_settings_index = 8
+                back_index = 9
                 if config.IS_DARKOS:
                     # No custom DNS entry on dArkOS (see draw_pause_settings_menu)
                     custom_dns_index = -1
-                    api_keys_index = 6
-                    total = 10
-                    archive_org_index = 7
-                    connection_status_index = 8
-                    back_index = 9
+                    total = 9
+                    connection_status_index = 6
+                    reset_settings_index = 7
+                    back_index = 8
             
             if is_input_matched(event, "up"):
                 config.pause_settings_selection = (sel - 1) % total
@@ -3681,24 +3828,17 @@ def handle_controls(event, sources, joystick, screen):
                         else:
                             logger.error(f"Erreur toggle custom DNS: {message}")
                     threading.Thread(target=toggle_dns, daemon=True).start()
-                # Option API Keys
-                elif sel == api_keys_index and is_input_matched(event, "confirm"):
-                    config.menu_state = "pause_api_keys_status"
-                    config.needs_redraw = True
-                elif sel == archive_org_index and is_input_matched(event, "confirm"):
-                    config.archive_org_input_username = ""
-                    config.archive_org_input_password = ""
-                    config.archive_org_input_field = "username"
-                    config.archive_org_input_selected_key = (0, 0)
-                    config.archive_org_input_shift = False
-                    config.archive_org_input_return_state = "pause_settings_menu"
-                    config.menu_state = "archive_org_input"
-                    config.needs_redraw = True
                 # Option Connection Status
                 elif sel == connection_status_index and is_input_matched(event, "confirm"):
                     start_connection_status_check(force=True)
                     config.connection_status_scroll = 0
                     config.menu_state = "pause_connection_status"
+                    config.needs_redraw = True
+                elif sel == reset_settings_index and is_input_matched(event, "confirm"):
+                    config.previous_menu_state = "pause_settings_menu"
+                    config.menu_state = "reset_settings_confirm"
+                    config.reset_settings_confirm_selection = 0
+                    config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
                 # Options ScreenScraper account: edit with the virtual keyboard
                 # Option Back (dernière option)
@@ -3712,10 +3852,118 @@ def handle_controls(event, sources, joystick, screen):
                 config.needs_redraw = True
 
         elif config.menu_state == "pause_api_keys_status":
-            if is_input_matched(event, "cancel") or is_input_matched(event, "confirm") or is_input_matched(event, "start"):
+            provider_count = len(API_KEY_PROVIDERS)
+            row_count = provider_count + 2
+            sel = max(0, min(getattr(config, "api_keys_status_selection", 0), row_count - 1))
+            config.api_keys_status_selection = sel
+            if is_input_matched(event, "up"):
+                config.api_keys_status_selection = (sel - 1) % row_count
+                config.needs_redraw = True
+            elif is_input_matched(event, "down"):
+                config.api_keys_status_selection = (sel + 1) % row_count
+                config.needs_redraw = True
+            elif is_input_matched(event, "history"):
+                if sel < provider_count:
+                    _start_api_key_validation(API_KEY_PROVIDERS[sel][0])
+                elif sel == provider_count:
+                    _start_screenscraper_account_validation()
+                config.needs_redraw = True
+            elif is_input_matched(event, "confirm"):
+                if sel < provider_count:
+                    provider = API_KEY_PROVIDERS[sel][0]
+                    config.api_key_input_provider = provider
+                    config.api_key_input_value = str(
+                        load_api_keys(force=True).get(provider) or ""
+                    )
+                    config.api_key_input_selected_key = (0, 0)
+                    config.api_key_input_shift = False
+                    config.api_key_input_return_state = "pause_api_keys_status"
+                    config.menu_state = "api_key_input"
+                elif sel == provider_count:
+                    from screenscraper import load_account
+                    config.ss_input_username, config.ss_input_password = load_account()
+                    config.ss_input_field = "username"
+                    config.ss_input_selected_key = (0, 0)
+                    config.ss_input_shift = False
+                    config.ss_input_return_state = "pause_api_keys_status"
+                    config.menu_state = "screenscraper_input"
+                else:
+                    config.archive_org_input_username = ""
+                    config.archive_org_input_password = ""
+                    config.archive_org_input_field = "username"
+                    config.archive_org_input_selected_key = (0, 0)
+                    config.archive_org_input_shift = False
+                    config.archive_org_input_return_state = "pause_api_keys_status"
+                    config.menu_state = "archive_org_input"
+                config.needs_redraw = True
+            elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
                 config.menu_state = "pause_settings_menu"
                 config.last_state_change_time = pygame.time.get_ticks()
                 config.needs_redraw = True
+
+        elif config.menu_state == "api_key_input":
+            row, col = getattr(config, "api_key_input_selected_key", (0, 0))
+            rows, cols = len(SCREENSCRAPER_KEYBOARD_LAYOUT), len(SCREENSCRAPER_KEYBOARD_LAYOUT[0])
+            value = str(getattr(config, "api_key_input_value", ""))
+            keyboard_handled = False
+            if event.type == pygame.KEYDOWN and not getattr(config, "joystick", False):
+                if event.key == pygame.K_BACKSPACE:
+                    config.api_key_input_value = value[:-1]
+                    keyboard_handled = True
+                else:
+                    typed_char = getattr(event, "unicode", "") or ""
+                    if _allows_modified_text_input(event, allow_altgr=True) and typed_char.isprintable():
+                        config.api_key_input_value = value + typed_char
+                        keyboard_handled = True
+
+            if not keyboard_handled:
+                if getattr(config, "joystick", False) and is_input_matched(event, "up"):
+                    config.api_key_input_selected_key = ((row - 1) % rows, col)
+                elif getattr(config, "joystick", False) and is_input_matched(event, "down"):
+                    config.api_key_input_selected_key = ((row + 1) % rows, col)
+                elif getattr(config, "joystick", False) and is_input_matched(event, "left"):
+                    config.api_key_input_selected_key = (row, (col - 1) % cols)
+                elif getattr(config, "joystick", False) and is_input_matched(event, "right"):
+                    config.api_key_input_selected_key = (row, (col + 1) % cols)
+                elif is_input_matched(event, "confirm") and getattr(config, "joystick", False):
+                    char = SCREENSCRAPER_KEYBOARD_LAYOUT[row][col]
+                    if getattr(config, "api_key_input_shift", False):
+                        char = char.upper()
+                    config.api_key_input_value = value + char
+                elif event.type != pygame.KEYDOWN and is_input_matched(event, "page_up"):
+                    config.api_key_input_value = value[:-1]
+                elif event.type != pygame.KEYDOWN and is_input_matched(event, "page_down"):
+                    config.api_key_input_value = value + " "
+                elif is_input_matched(event, "delete"):
+                    config.api_key_input_value = value[:-1]
+                elif is_input_matched(event, "filter"):
+                    config.api_key_input_shift = not getattr(config, "api_key_input_shift", False)
+                elif is_input_matched(event, "history") or (
+                    not getattr(config, "joystick", False) and is_input_matched(event, "confirm")
+                ):
+                    provider = str(getattr(config, "api_key_input_provider", ""))
+                    failed = save_api_keys({provider: value.strip()})
+                    if failed:
+                        config.popup_message = _("api_key_save_error").format(provider=provider)
+                        config.popup_timer = 5000
+                    else:
+                        config.api_credential_presence[provider] = bool(value.strip())
+                        _set_api_credential_status(
+                            provider,
+                            "untested" if value.strip() else "missing",
+                        )
+                        show_toast(_("api_key_saved"))
+                        config.menu_state = validate_menu_state(
+                            getattr(config, "api_key_input_return_state", "pause_api_keys_status")
+                        )
+                        config.last_state_change_time = pygame.time.get_ticks()
+                elif _should_close_text_input(event):
+                    config.api_key_input_value = ""
+                    config.menu_state = validate_menu_state(
+                        getattr(config, "api_key_input_return_state", "pause_api_keys_status")
+                    )
+                    config.last_state_change_time = pygame.time.get_ticks()
+            config.needs_redraw = True
 
         elif config.menu_state == "pause_connection_status":
             if is_input_matched(event, "up") or is_input_matched(event, "down"):
@@ -3745,7 +3993,7 @@ def handle_controls(event, sources, joystick, screen):
                     keyboard_handled = True
                 else:
                     typed_char = getattr(event, "unicode", "") or ""
-                    if not (event.mod & (pygame.KMOD_CTRL | pygame.KMOD_ALT)) and typed_char.isprintable():
+                    if _allows_modified_text_input(event, allow_altgr=True) and typed_char.isprintable():
                         setattr(config, field_name, value + typed_char)
                         keyboard_handled = True
 
@@ -3789,7 +4037,7 @@ def handle_controls(event, sources, joystick, screen):
                             getattr(config, f"{input_prefix}_return_state", "pause_scrap_menu")
                         )
                         config.last_state_change_time = pygame.time.get_ticks()
-                elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
+                elif _should_close_text_input(event):
                     if is_archive_org_input:
                         config.archive_org_input_username = ""
                         config.archive_org_input_password = ""
@@ -4327,13 +4575,13 @@ def handle_controls(event, sources, joystick, screen):
                             except Exception:
                                 config.popup_message = f"Unable to reset settings: {e}"
                         config.popup_timer = 5000
-                        config.menu_state = "pause_menu"
+                        config.menu_state = "pause_settings_menu"
                         config.needs_redraw = True
                 else:  # No
-                    config.menu_state = "pause_menu"
+                    config.menu_state = "pause_settings_menu"
                     config.needs_redraw = True
             elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
-                config.menu_state = "pause_menu"
+                config.menu_state = "pause_settings_menu"
                 config.needs_redraw = True
        
        

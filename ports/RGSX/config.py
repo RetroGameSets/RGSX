@@ -33,7 +33,7 @@ except Exception:
     pygame = None  # type: ignore
 
 # Version actuelle de l'application
-app_version = "2.7.2.1"
+app_version = "2.7.2.2"
 
 # Nombre de jours avant de proposer la mise à jour de la liste des jeux
 GAMELIST_UPDATE_DAYS = 1
@@ -272,7 +272,17 @@ archive_org_input_password = ""
 archive_org_input_field = "username"
 archive_org_input_selected_key = (0, 0)
 archive_org_input_shift = False
-archive_org_input_return_state = "pause_settings_menu"
+archive_org_input_return_state = "pause_api_keys_status"
+api_key_input_provider = ""
+api_key_input_value = ""
+api_key_input_selected_key = (0, 0)
+api_key_input_shift = False
+api_key_input_return_state = "pause_api_keys_status"
+api_keys_status_selection = 0
+api_credential_presence = {}
+screenscraper_account_username = ""
+api_credential_validation_status = {}
+api_credential_validation_generations = {}
 # Endpoint returning the developer credentials, kept in memory for the session only.
 SCREENSCRAPER_CREDENTIALS_API_URL = os.environ.get(
     "RGSX_SCREENSCRAPER_CREDENTIALS_URL",

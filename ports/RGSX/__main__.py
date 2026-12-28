@@ -945,6 +945,7 @@ async def main():
                 "pause_scrap_menu",
                 "pause_settings_menu",
                 "pause_api_keys_status",
+                "api_key_input",
                 "pause_connection_status",
                 "media_manager",
                 "screenscraper_input",
@@ -1371,7 +1372,13 @@ async def main():
                 draw_pause_settings_menu(screen, getattr(config, 'pause_settings_selection', 0))
             elif config.menu_state == "pause_api_keys_status":
                 from display import draw_pause_api_keys_status
-                draw_pause_api_keys_status(screen)
+                draw_pause_api_keys_status(
+                    screen,
+                    getattr(config, "api_keys_status_selection", 0),
+                )
+            elif config.menu_state == "api_key_input":
+                from display import draw_api_key_input
+                draw_api_key_input(screen)
             elif config.menu_state == "pause_connection_status":
                 from display import draw_pause_connection_status
                 draw_pause_connection_status(screen)

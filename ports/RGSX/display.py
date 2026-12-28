@@ -8,7 +8,7 @@ import random
 import shutil
 from datetime import datetime
 import config
-from archive_org import load_archive_org_cookie
+from api_key_validation import API_KEY_PROVIDERS
 from utils import (truncate_text_middle, wrap_text, load_system_image, truncate_text_end,
                    check_web_service_status, check_custom_dns_status, load_api_keys,
                    _get_dest_folder_name, find_file_with_or_without_extension, find_matching_files,
@@ -3639,6 +3639,29 @@ def draw_controls(screen, menu_state, current_music_name=None, music_popup_start
         "pause_connection_status": [
             ("cancel", _("controls_cancel_back")),
         ],
+        "pause_api_keys_status": [
+            ("confirm", _("api_keys_action_edit")),
+            ("history", _("api_keys_action_test")),
+            ("cancel", _("controls_cancel_back")),
+        ],
+        "api_key_input": [
+            *(
+                [
+                    ("confirm", _("controls_action_select_char")),
+                    ("page_up", _("controls_action_delete")),
+                    ("page_down", _("controls_action_space")),
+                    ("filter", _("controls_action_shift")),
+                    ("history", _("api_key_input_save")),
+                    ("cancel", _("controls_cancel_back")),
+                ]
+                if getattr(config, "joystick", False)
+                else [
+                    ("confirm", _("api_key_input_save")),
+                    ("delete", _("controls_action_delete")),
+                    ("cancel", _("controls_cancel_back")),
+                ]
+            ),
+        ],
         "filter_platforms": [
             ("confirm", _("controls_confirm_select")),
             (("left", "right"), (_("filter_expand_collapse") if _ and _("filter_expand_collapse") != "filter_expand_collapse" else "Expand/Collapse")),
@@ -3700,6 +3723,15 @@ def draw_controls(screen, menu_state, current_music_name=None, music_popup_start
             ("cancel", _("controls_cancel_back")),
         ],
     }
+
+    if (
+        menu_state == "pause_api_keys_status"
+        and getattr(config, "api_keys_status_selection", 0) == len(API_KEY_PROVIDERS) + 1
+    ):
+        controls_map["pause_api_keys_status"] = [
+            ("confirm", _("api_keys_action_edit")),
+            ("cancel", _("controls_cancel_back")),
+        ]
     
     # Cas spécial : pause_settings_menu avec option roms_folder sélectionnée
     if menu_state == "pause_settings_menu":
@@ -4109,25 +4141,21 @@ def draw_display_menu(screen):
 def draw_pause_menu(screen, selected_option):
     """Dessine le menu pause racine (catégories)."""
     screen.blit(OVERLAY, (0, 0))
-    # Nouvel ordre: Games / Language / Controls / Display / Scrap / Settings / Support / Reset / Quit
-    reset_label = _("menu_reset_default_settings") if _ else "Reset default settings"
-    if not reset_label or reset_label == "menu_reset_default_settings":
-        reset_label = "Reset default settings"
-
     options = [
-        _("menu_games") if _ else "Games",                  # 0 -> sous-menu games (history + sources + update)
-        _("menu_language") if _ else "Language",            # 1 -> sélecteur de langue direct
-        _("menu_controls"),                                 # 2 -> sous-menu controls
-        _("menu_display"),                                  # 3 -> sous-menu display
-        _("menu_scrap_category"),                            # 4 -> sous-menu Scrap
-        _("menu_settings_category") if _ else "Settings",   # 5 -> sous-menu settings
-        _("menu_support"),                                  # 6 -> support
-        reset_label,                                          # 7 -> reset settings (delete + restart)
-        _("menu_quit")                                      # 8 -> sous-menu quit (quit + restart)
+        _("menu_api_keys_status") if _ else "API Keys & Accounts",  # 0 -> API keys and accounts
+        _("menu_games") if _ else "Games",                          # 1 -> games submenu
+        _("menu_language") if _ else "Language",                    # 2 -> language selector
+        _("menu_controls"),                                         # 3 -> controls submenu
+        _("menu_display"),                                          # 4 -> display submenu
+        _("menu_scrap_category"),                                   # 5 -> Scrap submenu
+        _("menu_settings_category") if _ else "Settings",           # 6 -> settings submenu
+        _("menu_support"),                                          # 7 -> support
+        _("menu_quit")                                               # 8 -> quit submenu
     ]
     
     # Instruction contextuelle pour l'option sélectionnée
     instruction_keys = [
+        "instruction_settings_api_keys",
         "instruction_pause_games",
         "instruction_pause_language",
         "instruction_pause_controls",
@@ -4135,7 +4163,6 @@ def draw_pause_menu(screen, selected_option):
         "instruction_pause_scrap",
         "instruction_pause_settings",
         "instruction_pause_support",
-        "instruction_pause_reset_settings",
         "instruction_pause_quit",
     ]
     try:
@@ -4739,9 +4766,10 @@ def draw_pause_settings_menu(screen, selected_index):
         custom_dns_status = _("settings_custom_dns_enabled") if custom_dns_enabled else _("settings_custom_dns_disabled")
         custom_dns_txt = f"{_('settings_custom_dns')} : < {custom_dns_status} >"
     
-    api_keys_txt = _("menu_api_keys_status") if _ else "API Keys"
-    archive_org_account_txt = _("menu_archive_org_account") if _ else "Archive.org account"
     connection_status_txt = _("menu_connection_status") if _ else "Connection status"
+    reset_settings_txt = _("menu_reset_default_settings") if _ else "Reset default settings"
+    if not reset_settings_txt or reset_settings_txt == "menu_reset_default_settings":
+        reset_settings_txt = "Reset default settings"
     back_txt = _("menu_back") if _ else "Back"
     
     # Construction de la liste des options
@@ -4750,7 +4778,7 @@ def draw_pause_settings_menu(screen, selected_index):
         options.append(web_service_txt)
     if custom_dns_txt:  # Ajouter seulement si Linux/Batocera
         options.append(custom_dns_txt)
-    options.extend([api_keys_txt, archive_org_account_txt, connection_status_txt, back_txt])
+    options.extend([connection_status_txt, reset_settings_txt, back_txt])
 
     # Index de l'option Dossier ROMs
     roms_folder_index = 3
@@ -4768,9 +4796,8 @@ def draw_pause_settings_menu(screen, selected_index):
     if custom_dns_txt:
         instruction_keys.append("instruction_settings_custom_dns")
     instruction_keys.extend([
-        "instruction_settings_api_keys",
-        "instruction_settings_archive_org_account",
         "instruction_settings_connection_status",
+        "instruction_pause_reset_settings",
         "instruction_generic_back",
     ])
     key = instruction_keys[selected_index] if 0 <= selected_index < len(instruction_keys) else None
@@ -4798,119 +4825,106 @@ def draw_pause_scrap_menu(screen, selected_index):
     _draw_submenu_generic(screen, _("menu_scrap_category"), options, selected_index, instruction_text)
 
 
-def draw_pause_api_keys_status(screen):
-    screen.blit(OVERLAY, (0,0))
+def draw_pause_api_keys_status(screen, selected_index=0):
+    screen.blit(OVERLAY, (0, 0))
     keys = load_api_keys()
-    title = _("api_keys_status_title") if _ else "API Keys Status"
-    # Préparer données avec masquage partiel des clés (afficher 4 premiers et 2 derniers caractères si longueur > 10)
-    def mask_key(value: str|None):
-        if not value:
-            return ""  # rien si absent
-        v = value.strip()
-        if len(v) <= 10:
-            return v  # courte, afficher entière
-        return f"{v[:4]}…{v[-2:]}"  # masque au milieu
-
-    providers = [
-        ("1fichier", keys.get('1fichier')),
-        ("AllDebrid", keys.get('alldebrid')),
-        ("Debrid-Link", keys.get('debridlink')),
-        ("RealDebrid", keys.get('realdebrid')),
-        ("Premiumize", keys.get('premiumize')),
-        ("TorBox", keys.get('torbox')),
-        ("Archive.org", load_archive_org_cookie()),
+    title = _("api_keys_status_title") if _ else "API Keys and Accounts"
+    rows = [
+        (provider, label, keys.get(provider), "api")
+        for provider, label in API_KEY_PROVIDERS
     ]
-    # Dimensions dynamiques en fonction du contenu
-    row_height = config.small_font.get_height() + 14
-    header_height = 60
-    inner_rows = len(providers)
-    # Les noms de fichiers de clés ne tiennent pas dans 60 % d'un écran peu haut, même large (854x480)
-    menu_width = int(config.screen_width * (0.94 if config.screen_height <= 600 else 0.60))
-    menu_height = header_height + inner_rows * row_height + 80
-    menu_x = (config.screen_width - menu_width)//2
-    menu_y = (config.screen_height - menu_height)//2
-    pygame.draw.rect(screen, THEME_COLORS["button_idle"], (menu_x, menu_y, menu_width, menu_height), border_radius=22)
-    pygame.draw.rect(screen, THEME_COLORS["border"], (menu_x, menu_y, menu_width, menu_height), 2, border_radius=22)
+    rows.extend([
+        ("screenscraper", "ScreenScraper", None, "account"),
+        ("archive_org", "Archive.org", None, "archive"),
+    ])
 
-    # Titre
+    title_height = max(58, config.font.get_height() + 32)
+    footer_height = 18
+    desired_row_height = max(30, config.small_font.get_height() + 12)
+    available_row_height = (config.screen_height - 24 - title_height - footer_height) // len(rows)
+    row_height = max(18, min(desired_row_height, available_row_height))
+    menu_width = min(
+        config.screen_width - 24,
+        int(config.screen_width * (0.96 if config.screen_height <= 600 else 0.74)),
+    )
+    menu_height = title_height + len(rows) * row_height + footer_height
+    menu_x = (config.screen_width - menu_width) // 2
+    menu_y = (config.screen_height - menu_height) // 2
+    pygame.draw.rect(screen, THEME_COLORS["button_idle"], (menu_x, menu_y, menu_width, menu_height), border_radius=18)
+    pygame.draw.rect(screen, THEME_COLORS["border"], (menu_x, menu_y, menu_width, menu_height), 2, border_radius=18)
+
     title_surface = config.font.render(title, True, THEME_COLORS["text"])
-    title_rect = title_surface.get_rect(center=(config.screen_width//2, menu_y + 36))
+    title_rect = title_surface.get_rect(center=(config.screen_width // 2, menu_y + title_height // 2))
     screen.blit(title_surface, title_rect)
 
-    status_present_txt = _("status_present") if _ else "Present"
-    status_missing_txt = _("status_missing") if _ else "Missing"
-    # Plus de légende textuelle Présent / Missing (demandé) – seules les pastilles couleur serviront.
-    legend_rect = pygame.Rect(0,0,0,0)
+    provider_x = menu_x + 24
+    status_x = menu_x + int(menu_width * 0.34)
+    value_x = menu_x + int(menu_width * 0.68)
+    status_width = max(40, value_x - status_x - 12)
+    value_width = max(40, menu_x + menu_width - value_x - 20)
+    list_top = menu_y + title_height
+    statuses = getattr(config, "api_credential_validation_status", {}) or {}
+    presence = getattr(config, "api_credential_presence", {}) or {}
+    normal_font = config.tiny_font if hasattr(config, "tiny_font") else config.small_font
 
-    # Colonnes: Provider | Status badge | (key masked)
-    col_provider_x = menu_x + 40
-    col_status_x = menu_x + int(menu_width * 0.40)
-    col_key_x = menu_x + int(menu_width * 0.58)
+    for index, (name, label, value, kind) in enumerate(rows):
+        y = list_top + index * row_height
+        row_rect = pygame.Rect(menu_x + 12, y, menu_width - 24, row_height)
+        if index == selected_index:
+            pygame.draw.rect(screen, THEME_COLORS["button_selected"], row_rect, border_radius=5)
 
-    # Démarrage des lignes sous le titre avec un padding
-    y = title_rect.bottom + 24
-    badge_font = config.tiny_font if hasattr(config, 'tiny_font') else config.small_font
-    for provider, value in providers:
-        present = bool(value)
-        # Provider name
-        prov_surf = config.small_font.render(provider, True, THEME_COLORS["text"])
-        screen.blit(prov_surf, (col_provider_x, y))
-
-        # Pastille circulaire simple (couleur = statut)
-        circle_color = (60, 170, 60) if present else (180, 55, 55)
-        circle_bg = (30, 70, 30) if present else (70, 25, 25)
-        radius = 14
-        center_x = col_status_x + radius
-        center_y = y + badge_font.get_height()//2
-        pygame.draw.circle(screen, circle_bg, (center_x, center_y), radius)
-        pygame.draw.circle(screen, circle_color, (center_x, center_y), radius, 2)
-
-        # Masked key (dim color) or hint
-        if present:
-            key_color = THEME_COLORS.get("text_dim", (180,180,180))
-            if provider == "Archive.org":
-                key_label = _("archive_org_cookie_present")
-            else:
-                key_label = mask_key(value)
+        entry = statuses.get(name) or {}
+        state = entry.get("state", "")
+        detail = str(entry.get("detail") or "")
+        configured = bool(value) if kind == "api" else bool(presence.get(name))
+        if state == "checking":
+            status_key = "api_key_status_checking"
+            status_color = THEME_COLORS.get("text_selected", THEME_COLORS["text"])
+        elif state == "error":
+            status_key = "api_key_status_invalid"
+            status_color = THEME_COLORS.get("error_text", (255, 80, 80))
+        elif not configured:
+            status_key = "api_key_status_missing"
+            status_color = THEME_COLORS.get("error_text", (255, 80, 80))
+        elif state == "ok":
+            status_key = "api_key_status_valid"
+            status_color = THEME_COLORS.get("success_text", (0, 220, 120))
+        elif kind == "api":
+            status_key = "api_key_status_untested"
+            status_color = THEME_COLORS.get("warning_text", (255, 180, 60))
         else:
-            key_color = THEME_COLORS.get("text_dim", (150,150,150))
-            # Afficher nom de fichier + 'empty'
-            filename_display = {
-                '1fichier': '1FichierAPI.txt',
-                'AllDebrid': 'AllDebridAPI.txt',
-                'Debrid-Link': 'DebridLinkAPI.txt',
-                'RealDebrid': 'RealDebridAPI.txt',
-                'Premiumize': 'PremiumizeAPI.txt',
-                'TorBox' : 'TorBoxAPI.txt',
-                'Archive.org': 'ArchiveOrgCookie.txt',
-            }.get(provider, 'key.txt')
-            empty_suffix = _("api_key_empty_suffix") if _ and _("api_key_empty_suffix") != "api_key_empty_suffix" else "empty"
-            key_label = f"{filename_display} {empty_suffix}"
-        key_surf = config.tiny_font.render(key_label, True, key_color) if hasattr(config, 'tiny_font') else config.small_font.render(key_label, True, key_color)
-        screen.blit(key_surf, (col_key_x, y))
+            status_key = "api_key_status_configured"
+            status_color = THEME_COLORS.get("warning_text", (255, 180, 60))
 
-        # Ligne séparatrice (optionnelle)
-        sep_y = y + row_height - 8
-        if provider != providers[-1][0]:
-            pygame.draw.line(screen, THEME_COLORS["border"], (menu_x + 25, sep_y), (menu_x + menu_width - 25, sep_y), 1)
-        y += row_height
+        status_text = _(status_key) if _ else status_key
+        if state == "error" and detail:
+            status_text = f"{status_text}: {detail}"
+        label_color = THEME_COLORS["text_selected"] if index == selected_index else THEME_COLORS["text"]
+        label_surface = config.small_font.render(label, True, label_color)
+        screen.blit(label_surface, (provider_x, y + (row_height - label_surface.get_height()) // 2))
 
-    # Indication basique: utiliser config.SAVE_FOLDER (chemin dynamique)
-    save_folder_path = config.SAVE_FOLDER
-    # Utiliser placeholder {path} si traduction fournie
-    if _ and _("api_keys_hint_manage") != "api_keys_hint_manage":
-        try:
-            hint_txt = _("api_keys_hint_manage").format(path=save_folder_path)
-        except Exception:
-            hint_txt = f"Put your keys in {save_folder_path}"
-    else:
-        hint_txt = f"Put your keys in {save_folder_path}"
-    hint_font = config.tiny_font if hasattr(config, 'tiny_font') else config.small_font
-    hint_surf = hint_font.render(hint_txt, True, THEME_COLORS.get("text_dim", THEME_COLORS["text"]))
-    # Positionné un peu plus haut pour aérer
-    hint_rect = hint_surf.get_rect(center=(config.screen_width//2, menu_y + menu_height - 30))
-    screen.blit(hint_surf, hint_rect)
+        status_surface = normal_font.render(status_text, True, status_color)
+        previous_clip = screen.get_clip()
+        screen.set_clip(pygame.Rect(status_x, y, status_width, row_height))
+        screen.blit(status_surface, (status_x, y + (row_height - status_surface.get_height()) // 2))
+        screen.set_clip(previous_clip)
 
+        if kind == "api":
+            value_text = f"****{str(value)[-4:]}" if value else ""
+        elif kind == "archive":
+            value_text = _("archive_org_cookie_present") if configured else ""
+        else:
+            username = str(getattr(config, "screenscraper_account_username", ""))
+            value_text = f"{username} / ****" if configured and username else ""
+        value_surface = normal_font.render(value_text, True, THEME_COLORS.get("text_dim", THEME_COLORS["text"]))
+        previous_clip = screen.get_clip()
+        screen.set_clip(pygame.Rect(value_x, y, value_width, row_height))
+        screen.blit(value_surface, (value_x, y + (row_height - value_surface.get_height()) // 2))
+        screen.set_clip(previous_clip)
+
+        if index < len(rows) - 1:
+            separator_y = y + row_height - 1
+            pygame.draw.line(screen, THEME_COLORS["border"], (menu_x + 20, separator_y), (menu_x + menu_width - 20, separator_y), 1)
 
 def draw_pause_connection_status(screen):
     screen.blit(OVERLAY, (0, 0))
@@ -6215,6 +6229,71 @@ def draw_archive_org_input(screen):
         "archive_org_password",
         "archive_org_input",
     )
+
+
+def draw_api_key_input(screen):
+    """Edit a provider key using text input or the shared controller keyboard."""
+    global OVERLAY
+    if OVERLAY is None or OVERLAY.get_size() != (config.screen_width, config.screen_height):
+        OVERLAY = pygame.Surface((config.screen_width, config.screen_height), pygame.SRCALPHA)
+        OVERLAY.fill((0, 0, 0, 200))
+    screen.blit(OVERLAY, (0, 0))
+
+    provider = str(getattr(config, "api_key_input_provider", ""))
+    provider_label = dict(API_KEY_PROVIDERS).get(provider, provider)
+    title = _("api_key_input_title").format(provider=provider_label)
+    panel_width = int(config.screen_width * 0.88)
+    panel_height = int(config.screen_height * 0.9)
+    panel_x = (config.screen_width - panel_width) // 2
+    panel_y = (config.screen_height - panel_height) // 2
+    pygame.draw.rect(screen, THEME_COLORS["button_idle"], (panel_x, panel_y, panel_width, panel_height), border_radius=12)
+    pygame.draw.rect(screen, THEME_COLORS["border"], (panel_x, panel_y, panel_width, panel_height), 2, border_radius=12)
+
+    title_surface = config.title_font.render(title, True, THEME_COLORS["text"])
+    screen.blit(title_surface, title_surface.get_rect(center=(config.screen_width // 2, panel_y + 30)))
+
+    value = str(getattr(config, "api_key_input_value", ""))
+    field_rect = pygame.Rect(panel_x + 24, panel_y + 54, panel_width - 48, 42)
+    pygame.draw.rect(screen, THEME_COLORS["button_selected"], field_rect, border_radius=6)
+    pygame.draw.rect(screen, THEME_COLORS["border_selected"], field_rect, 2, border_radius=6)
+    masked_value = "*" * len(value)
+    available_width = field_rect.width - 24
+    while masked_value and config.small_font.size(masked_value)[0] > available_width:
+        masked_value = masked_value[1:]
+    value_surface = config.small_font.render(f"{masked_value}_", True, THEME_COLORS["text"])
+    screen.blit(value_surface, value_surface.get_rect(midleft=(field_rect.x + 12, field_rect.centery)))
+
+    if getattr(config, "joystick", False):
+        keyboard_y = field_rect.bottom + 18
+        key_gap = 4
+        keyboard_rows = len(SCREENSCRAPER_KEYBOARD_LAYOUT)
+        key_size = min(
+            42,
+            max(
+                20,
+                (panel_y + panel_height - keyboard_y - 40 - (keyboard_rows - 1) * key_gap)
+                // keyboard_rows,
+            ),
+        )
+        key_width = len(SCREENSCRAPER_KEYBOARD_LAYOUT[0]) * (key_size + key_gap) - key_gap
+        keyboard_x = (config.screen_width - key_width) // 2
+        _draw_char_keys(
+            screen,
+            keyboard_x,
+            keyboard_y,
+            key_size,
+            key_gap,
+            config.small_font,
+            getattr(config, "api_key_input_selected_key", (0, 0)),
+            getattr(config, "api_key_input_shift", False),
+        )
+    else:
+        hint = config.small_font.render(
+            _("api_key_input_hint"),
+            True,
+            THEME_COLORS.get("text_dim", THEME_COLORS["text"]),
+        )
+        screen.blit(hint, hint.get_rect(center=(config.screen_width // 2, panel_y + panel_height - 24)))
 
 
 def draw_support_dialog(screen):
