@@ -218,6 +218,8 @@ def get_platform_source_badge_key(platform_name: str, source: str | None = None)
         'vimms': 'Vimms',
         'edgeemu': 'EdgeEmu',
         'edgeemu.net': 'EdgeEmu',
+        'theromdepot': 'TheRomDepot',
+        'theromdepot.com': 'TheRomDepot',
     }
     return mapping.get(source_text)
 
@@ -388,6 +390,13 @@ def get_platform_source_badge_surface(source_key: str, badge_size: int):
             'label': 'EMU',
             'text': (24, 77, 176),
             'icon_scale': 0.90,
+        },
+        'TheRomDepot': {
+            'svg': None,
+            'bg': (255, 255, 255, 242),
+            'border': (117, 78, 160, 235),
+            'label': 'TRD',
+            'text': (73, 43, 108),
         },
     }
     style = style_map.get(source_key)
@@ -3409,6 +3418,17 @@ def extract_7z(archive_path, dest_dir, url):
         logger.error(f"Erreur lors de l'extraction 7z: {str(e)}")
         return False, _("utils_extraction_failed").format(str(e))
 
+def _is_recoverable_ps3_iso_extraction(returncode, output, game_folder_path):
+    if returncode != 2 or not re.search(r"\bHeaders Error\b", output, re.IGNORECASE):
+        return False
+
+    eboot_path = os.path.join(game_folder_path, "PS3_GAME", "USRDIR", "EBOOT.BIN")
+    try:
+        return os.path.isfile(eboot_path) and os.path.getsize(eboot_path) > 0
+    except OSError:
+        return False
+
+
 def handle_ps3(dest_dir, new_dirs=None, extracted_basename=None, url=None, archive_name=None):
     """Gère le traitement spécifique des jeux PS3.
    PS3 Redump (ps3): Décryptage ISO + extraction dans dossier .ps3
@@ -3677,17 +3697,35 @@ def handle_ps3(dest_dir, new_dirs=None, extracted_basename=None, url=None, archi
                 extract_cmd = [seven_z_cmd, "x", decrypted_iso_path, f"-o{game_folder_path}", "-y"]
                 logger.debug(f"Commande d'extraction ISO: {' '.join(extract_cmd)}")
                 result = subprocess.run(extract_cmd, capture_output=True, text=True)
+                extraction_output = "\n".join(
+                    output for output in (result.stdout, result.stderr) if output
+                ).strip()
                 
-                # 1 est un avertissement ; 2 est une erreur fatale (écriture impossible, disque plein) : l'ISO décrypté reste la seule copie
                 if result.returncode > 1:
-                    error_msg = f"Erreur critique lors de l'extraction ISO (code {result.returncode}): {result.stderr}"
-                    logger.error(error_msg)
-                    if not game_folder_existed:
-                        shutil.rmtree(game_folder_path, ignore_errors=True)
-                    return False, error_msg
+                    if _is_recoverable_ps3_iso_extraction(
+                        result.returncode, extraction_output, game_folder_path
+                    ):
+                        logger.warning(
+                            "7z a signalé Headers Error (code %s), mais PS3_GAME/USRDIR/EBOOT.BIN "
+                            "a été extrait; conservation de l'extraction",
+                            result.returncode,
+                        )
+                    else:
+                        error_msg = (
+                            f"Erreur critique lors de l'extraction ISO (code {result.returncode}): "
+                            f"{extraction_output or 'aucun détail fourni par 7z'}"
+                        )
+                        logger.error(error_msg)
+                        if not game_folder_existed:
+                            shutil.rmtree(game_folder_path, ignore_errors=True)
+                        return False, error_msg
                 
                 if result.returncode != 0:
-                    logger.warning(f"7z a retourné un avertissement (code {result.returncode}): {result.stderr}")
+                    if result.returncode <= 1:
+                        logger.warning(
+                            f"7z a retourné un avertissement (code {result.returncode}): "
+                            f"{extraction_output}"
+                        )
                     logger.info("Extraction poursuivie malgré l'avertissement")
                 
                 logger.info(f"ISO extrait dans: {game_folder_path}")

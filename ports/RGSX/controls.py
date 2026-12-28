@@ -9,11 +9,13 @@ import threading
 import logging
 import config
 import catalog_sync
+from sqlite_compat import sqlite3
 from archive_org import (
     ArchiveOrgAuthenticationError,
     authenticate_archive_org_account,
     load_archive_org_cookie,
 )
+import theromdepot
 from config import REPEAT_DELAY, REPEAT_INTERVAL, REPEAT_ACTION_DEBOUNCE, CONTROLS_CONFIG_PATH, Game
 from display import draw_validation_transition, show_toast, SCREENSCRAPER_KEYBOARD_LAYOUT
 from api_key_validation import API_KEY_PROVIDERS, validate_api_key
@@ -33,7 +35,8 @@ from utils import (
     parse_game_size_to_bytes,
     sort_games_list,
 )
-from history import load_history, clear_history, add_to_history, save_history, scan_roms_for_downloaded_games, reload_history, history_lock
+from history import load_history, clear_history, add_to_history, save_history, scan_roms_for_downloaded_games, reload_history, history_lock, is_game_downloaded, normalize_downloaded_game_name
+from downloaded_games_transfer import export_downloaded_games, load_exported_downloaded_games
 from language import _, get_available_languages, get_language_name, set_language  
 from rgsx_settings import (
     DISPLAY_GRID_LAYOUTS, get_allow_unknown_extensions, set_display_grid, get_font_family, set_font_family,
@@ -576,6 +579,7 @@ VALID_STATES = [
     "pause_display_layout_menu",# sous-menu Display > Layout (disposition avec visualisation)
     "pause_display_font_menu",  # sous-menu Display > Font (taille police + footer)
     "pause_games_menu",         # sous-menu Games (source mode, update/redownload cache)
+    "pause_games_transfer_menu",# sous-menu Games > Import/Export
     "pause_settings_menu",      # sous-menu Settings
     "pause_scrap_menu",         # sous-menu Scrap (ScreenScraper account, Media Manager)
     "pause_api_keys_status",    # sous-menu API Keys (affichage statut des clés)
@@ -583,6 +587,7 @@ VALID_STATES = [
     "media_manager",            # Settings > Media Manager (image download)
     "screenscraper_input",      # Scrap > ScreenScraper username/password
     "archive_org_input",        # Settings > Archive.org email/password
+    "theromdepot_input",        # API Keys > TheRomDepot username/password
     "api_key_input",            # API key editor
     # Nouveaux menus historique
     "history_game_options",     # menu options pour un jeu de l'historique
@@ -624,6 +629,7 @@ def should_open_pause_menu(menu_state: str | None) -> bool:
         "reset_settings_confirm",
         "screenscraper_input",
         "archive_org_input",
+        "theromdepot_input",
         "api_key_input",
         "media_manager",
         "game_info",
@@ -1103,6 +1109,110 @@ def start_or_queue_download(url: str, platform: str, game_name: str, is_zip_non_
     logger.info(f"Téléchargement démarré: {game_name} pour {platform}, task_id={task_id}")
     return ("started", task_id)
 
+
+def _queue_imported_downloads() -> tuple[int, int]:
+    """Resolve an exported game list against the local catalog and queue matches."""
+    imported_games = load_exported_downloaded_games()
+    catalog_by_platform = {}
+    pending_keys = set()
+
+    def game_key(platform, game_name):
+        normalized_name = normalize_downloaded_game_name(game_name)
+        return (str(platform).casefold(), normalized_name) if normalized_name else None
+
+    for queue_item in getattr(config, "download_queue", []):
+        if isinstance(queue_item, dict):
+            key = game_key(queue_item.get("platform"), queue_item.get("game_name"))
+            if key:
+                pending_keys.add(key)
+    for task_info in getattr(config, "download_tasks", {}).values():
+        if isinstance(task_info, (tuple, list)) and len(task_info) >= 4:
+            key = game_key(task_info[3], task_info[2])
+            if key:
+                pending_keys.add(key)
+
+    queued_count = 0
+    skipped_count = 0
+
+    def is_game_file_present(platform, game_name):
+        destination = os.path.join(config.ROMS_FOLDER, _get_dest_folder_name(platform))
+        return bool(find_matching_files(destination, game_name))
+
+    for platform, exported_name in imported_games:
+        if platform not in catalog_by_platform:
+            catalog_by_platform[platform] = load_games(platform)
+        catalog_games = [
+            game for game in catalog_by_platform[platform]
+            if game.url and str(game.url).strip()
+        ]
+        exact_matches = [
+            game for game in catalog_games
+            if game.name.casefold() == exported_name.casefold()
+        ]
+        if exact_matches:
+            game = exact_matches[0]
+        else:
+            normalized_export = normalize_downloaded_game_name(exported_name)
+            normalized_matches = [
+                candidate for candidate in catalog_games
+                if normalize_downloaded_game_name(candidate.name) == normalized_export
+            ]
+            if len(normalized_matches) != 1:
+                skipped_count += 1
+                logger.warning(
+                    "Imported game could not be matched uniquely: %s / %s (%s candidates)",
+                    platform,
+                    exported_name,
+                    len(normalized_matches),
+                )
+                continue
+            game = normalized_matches[0]
+
+        key = game_key(platform, game.name)
+        if not key or key in pending_keys:
+            skipped_count += 1
+            continue
+        if is_game_downloaded(platform, game.name):
+            try:
+                if is_game_file_present(platform, game.name):
+                    skipped_count += 1
+                    logger.debug("Skipping locally present imported game: %s / %s", platform, game.name)
+                    continue
+            except OSError:
+                skipped_count += 1
+                logger.exception("Could not check local game file: %s / %s", platform, game.name)
+                continue
+            logger.info("Downloaded-game record has no local file; requeueing %s / %s", platform, game.name)
+
+        download_details = check_extension_before_download(game.url, platform, game.name)
+        if not download_details:
+            skipped_count += 1
+            logger.warning("Skipping imported game after extension check failed: %s / %s", platform, game.name)
+            continue
+        try:
+            start_or_queue_download(
+                download_details[0],
+                platform,
+                game.name,
+                bool(download_details[3]),
+                game.display_name,
+            )
+        except RuntimeError:
+            skipped_count += 1
+            logger.exception("Could not start imported game download: %s / %s", platform, game.name)
+            continue
+
+        pending_keys.add(key)
+        queued_count += 1
+
+    logger.info(
+        "Imported downloaded-games list: %s queued/started, %s skipped",
+        queued_count,
+        skipped_count,
+    )
+    return queued_count, skipped_count
+
+
 def filter_games_by_search_query() -> list[Game]:
     base_games = config.games
     if config.game_filter_obj and config.game_filter_obj.is_active():
@@ -1225,6 +1335,13 @@ def _refresh_api_credential_presence():
     config.screenscraper_account_username = username
     config.api_credential_presence["screenscraper"] = bool(username and password)
     config.api_credential_presence["archive_org"] = bool(load_archive_org_cookie())
+    try:
+        config.api_credential_presence["theromdepot"] = theromdepot.has_saved_session()
+        if not config.api_credential_presence["theromdepot"]:
+            _set_api_credential_status("theromdepot", "missing")
+    except theromdepot.TheRomDepotError as exc:
+        config.api_credential_presence["theromdepot"] = False
+        _set_api_credential_status("theromdepot", "error", exc.kind)
 
 
 def _start_api_key_validation(provider):
@@ -1360,6 +1477,112 @@ def _save_archive_org_account() -> bool:
             config.popup_message = _(message_keys.get(exc.kind, "archive_org_login_failed"))
         finally:
             config.archive_org_auth_in_progress = False
+            config.popup_timer = 5000
+            config.needs_redraw = True
+
+    threading.Thread(target=authenticate, daemon=True).start()
+    return True
+
+
+def _start_theromdepot_validation(show_feedback=False, force=False):
+    try:
+        configured = theromdepot.has_saved_session()
+    except theromdepot.TheRomDepotError as exc:
+        config.api_credential_presence["theromdepot"] = False
+        _set_api_credential_status("theromdepot", "error", exc.kind)
+        if show_feedback:
+            message_key = (
+                "theromdepot_storage_error"
+                if exc.kind == "storage"
+                else "theromdepot_response_error"
+            )
+            config.popup_message = _(message_key)
+            config.popup_timer = 4000
+            config.needs_redraw = True
+        return
+
+    config.api_credential_presence["theromdepot"] = configured
+    if not configured:
+        _set_api_credential_status("theromdepot", "missing")
+        if show_feedback:
+            config.popup_message = _("theromdepot_account_required")
+            config.popup_timer = 4000
+            config.needs_redraw = True
+        return
+
+    generation = _begin_api_credential_check("theromdepot", force=force)
+    if generation is None:
+        return
+
+    def check_login():
+        try:
+            theromdepot.validate_saved_session()
+            _finish_api_credential_check("theromdepot", generation, "ok")
+            if show_feedback:
+                config.popup_message = _("theromdepot_login_success")
+        except theromdepot.TheRomDepotError as exc:
+            _finish_api_credential_check("theromdepot", generation, "error", exc.kind)
+            logger.warning("TheRomDepot session check failed (%s)", exc.kind)
+            messages = {
+                "authentication_required": "theromdepot_account_required",
+                "authentication_rejected": "theromdepot_login_failed",
+                "network": "theromdepot_network_error",
+                "http": "theromdepot_response_error",
+                "invalid_response": "theromdepot_response_error",
+                "storage": "theromdepot_storage_error",
+            }
+            if show_feedback:
+                config.popup_message = _(messages.get(exc.kind, "theromdepot_login_failed"))
+        finally:
+            if show_feedback:
+                config.popup_timer = 5000
+                config.needs_redraw = True
+
+    threading.Thread(target=check_login, daemon=True).start()
+
+
+def _save_theromdepot_account() -> bool:
+    """Authenticate locally and persist only the returned session cookies."""
+    username = str(getattr(config, "theromdepot_input_username", "")).strip()
+    password = str(getattr(config, "theromdepot_input_password", ""))
+    if not username or not password:
+        config.popup_message = _("theromdepot_account_required")
+        config.popup_timer = 4000
+        return False
+    if getattr(config, "theromdepot_auth_in_progress", False):
+        config.popup_message = _("theromdepot_login_pending")
+        config.popup_timer = 3000
+        return False
+
+    config.theromdepot_auth_in_progress = True
+    generation = _begin_api_credential_check("theromdepot", force=True)
+    config.popup_message = _("theromdepot_login_pending")
+    config.popup_timer = 30000
+    config.theromdepot_input_username = ""
+    config.theromdepot_input_password = ""
+    config.needs_redraw = True
+
+    def authenticate():
+        try:
+            theromdepot.authenticate_account(username, password)
+            _finish_api_credential_check("theromdepot", generation, "ok")
+            config.api_credential_presence["theromdepot"] = True
+            config.popup_message = _("theromdepot_login_success")
+        except theromdepot.TheRomDepotError as exc:
+            _finish_api_credential_check("theromdepot", generation, "error", exc.kind)
+            logger.warning("TheRomDepot authentication failed (%s)", exc.kind)
+            messages = {
+                "missing_credentials": "theromdepot_account_required",
+                "invalid_credentials": "theromdepot_login_failed",
+                "authentication_rejected": "theromdepot_login_failed",
+                "network": "theromdepot_network_error",
+                "http": "theromdepot_response_error",
+                "invalid_response": "theromdepot_response_error",
+                "storage": "theromdepot_storage_error",
+            }
+            config.popup_message = _(messages.get(exc.kind, "theromdepot_login_failed"))
+        finally:
+            config.theromdepot_auth_in_progress = False
             config.popup_timer = 5000
             config.needs_redraw = True
 
@@ -3189,7 +3412,7 @@ def handle_controls(event, sources, joystick, screen):
                         0,
                         min(
                             getattr(config, "api_keys_status_selection", 0),
-                            len(API_KEY_PROVIDERS) + 1,
+                            len(API_KEY_PROVIDERS) + 2,
                         ),
                     )
                     config.menu_state = "pause_api_keys_status"
@@ -3580,7 +3803,7 @@ def handle_controls(event, sources, joystick, screen):
         # Sous-menu Games
         elif config.menu_state == "pause_games_menu":
             sel = getattr(config, 'pause_games_selection', 0)
-            total = 6  # update cache, scan roms, history, unsupported, filter, back
+            total = 7  # update cache, scan roms, history, unsupported, filter, import/export, back
             if is_input_matched(event, "up"):
                 config.pause_games_selection = (sel - 1) % total
                 config.needs_redraw = True
@@ -3629,13 +3852,60 @@ def handle_controls(event, sources, joystick, screen):
                     config.filter_platforms_source_map = {}
                     config.filter_platforms_expanded_sources = []
                     config.needs_redraw = True
-                elif sel == 5 and is_input_matched(event, "confirm"):  # back
+                elif sel == 5 and is_input_matched(event, "confirm"):  # import/export
+                    config.pause_games_transfer_selection = 0
+                    config.menu_state = "pause_games_transfer_menu"
+                    config.needs_redraw = True
+                elif sel == 6 and is_input_matched(event, "confirm"):  # back
                     config.menu_state = "pause_menu"
                     config.last_state_change_time = pygame.time.get_ticks()
                     config.needs_redraw = True
             elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
                 config.menu_state = "pause_menu"
                 config.last_state_change_time = pygame.time.get_ticks()
+                config.needs_redraw = True
+
+        elif config.menu_state == "pause_games_transfer_menu":
+            sel = getattr(config, "pause_games_transfer_selection", 0)
+            total = 3  # export, import, back
+            if is_input_matched(event, "up"):
+                config.pause_games_transfer_selection = (sel - 1) % total
+                config.needs_redraw = True
+            elif is_input_matched(event, "down"):
+                config.pause_games_transfer_selection = (sel + 1) % total
+                config.needs_redraw = True
+            elif is_input_matched(event, "confirm"):
+                if sel == 0:
+                    try:
+                        exported_count = export_downloaded_games()
+                        config.popup_message = _("popup_games_transfer_export_success").format(
+                            exported_count,
+                            os.path.basename(config.DOWNLOADED_GAMES_EXPORT_PATH),
+                        )
+                        config.popup_timer = 5000
+                    except (OSError, ValueError, sqlite3.Error) as exc:
+                        logger.exception("Could not export downloaded-games list")
+                        config.popup_message = _("popup_games_transfer_error").format(str(exc))
+                        config.popup_timer = 7000
+                    config.needs_redraw = True
+                elif sel == 1:
+                    try:
+                        queued_count, skipped_count = _queue_imported_downloads()
+                        config.popup_message = _("popup_games_transfer_import_success").format(
+                            queued_count,
+                            skipped_count,
+                        )
+                        config.popup_timer = 6000
+                    except (OSError, ValueError, sqlite3.Error) as exc:
+                        logger.exception("Could not import downloaded-games list")
+                        config.popup_message = _("popup_games_transfer_error").format(str(exc))
+                        config.popup_timer = 7000
+                    config.needs_redraw = True
+                else:
+                    config.menu_state = "pause_games_menu"
+                    config.needs_redraw = True
+            elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
+                config.menu_state = "pause_games_menu"
                 config.needs_redraw = True
 
         # Sous-menu Scrap
@@ -3853,7 +4123,7 @@ def handle_controls(event, sources, joystick, screen):
 
         elif config.menu_state == "pause_api_keys_status":
             provider_count = len(API_KEY_PROVIDERS)
-            row_count = provider_count + 2
+            row_count = provider_count + 3
             sel = max(0, min(getattr(config, "api_keys_status_selection", 0), row_count - 1))
             config.api_keys_status_selection = sel
             if is_input_matched(event, "up"):
@@ -3867,6 +4137,8 @@ def handle_controls(event, sources, joystick, screen):
                     _start_api_key_validation(API_KEY_PROVIDERS[sel][0])
                 elif sel == provider_count:
                     _start_screenscraper_account_validation()
+                elif sel == provider_count + 2:
+                    _start_theromdepot_validation(show_feedback=True)
                 config.needs_redraw = True
             elif is_input_matched(event, "confirm"):
                 if sel < provider_count:
@@ -3888,13 +4160,22 @@ def handle_controls(event, sources, joystick, screen):
                     config.ss_input_return_state = "pause_api_keys_status"
                     config.menu_state = "screenscraper_input"
                 else:
-                    config.archive_org_input_username = ""
-                    config.archive_org_input_password = ""
-                    config.archive_org_input_field = "username"
-                    config.archive_org_input_selected_key = (0, 0)
-                    config.archive_org_input_shift = False
-                    config.archive_org_input_return_state = "pause_api_keys_status"
-                    config.menu_state = "archive_org_input"
+                    if sel == provider_count + 1:
+                        config.archive_org_input_username = ""
+                        config.archive_org_input_password = ""
+                        config.archive_org_input_field = "username"
+                        config.archive_org_input_selected_key = (0, 0)
+                        config.archive_org_input_shift = False
+                        config.archive_org_input_return_state = "pause_api_keys_status"
+                        config.menu_state = "archive_org_input"
+                    else:
+                        config.theromdepot_input_username = ""
+                        config.theromdepot_input_password = ""
+                        config.theromdepot_input_field = "username"
+                        config.theromdepot_input_selected_key = (0, 0)
+                        config.theromdepot_input_shift = False
+                        config.theromdepot_input_return_state = "pause_api_keys_status"
+                        config.menu_state = "theromdepot_input"
                 config.needs_redraw = True
             elif is_input_matched(event, "cancel") or is_input_matched(event, "start"):
                 config.menu_state = "pause_settings_menu"
@@ -3975,9 +4256,16 @@ def handle_controls(event, sources, joystick, screen):
                 config.last_state_change_time = pygame.time.get_ticks()
                 config.needs_redraw = True
 
-        elif config.menu_state in {"screenscraper_input", "archive_org_input"}:
+        elif config.menu_state in {"screenscraper_input", "archive_org_input", "theromdepot_input"}:
             is_archive_org_input = config.menu_state == "archive_org_input"
-            input_prefix = "archive_org_input" if is_archive_org_input else "ss_input"
+            is_theromdepot_input = config.menu_state == "theromdepot_input"
+            input_prefix = (
+                "archive_org_input"
+                if is_archive_org_input
+                else "theromdepot_input"
+                if is_theromdepot_input
+                else "ss_input"
+            )
             row, col = getattr(config, f"{input_prefix}_selected_key", (0, 0))
             rows, cols = len(SCREENSCRAPER_KEYBOARD_LAYOUT), len(SCREENSCRAPER_KEYBOARD_LAYOUT[0])
             input_field = getattr(config, f"{input_prefix}_field", "username")
@@ -4029,6 +4317,8 @@ def handle_controls(event, sources, joystick, screen):
                 ):
                     if is_archive_org_input:
                         saved = _save_archive_org_account()
+                    elif is_theromdepot_input:
+                        saved = _save_theromdepot_account()
                     else:
                         _save_screenscraper_account()
                         saved = True
@@ -4041,6 +4331,9 @@ def handle_controls(event, sources, joystick, screen):
                     if is_archive_org_input:
                         config.archive_org_input_username = ""
                         config.archive_org_input_password = ""
+                    elif is_theromdepot_input:
+                        config.theromdepot_input_username = ""
+                        config.theromdepot_input_password = ""
                     config.menu_state = validate_menu_state(
                         getattr(config, f"{input_prefix}_return_state", "pause_scrap_menu")
                     )

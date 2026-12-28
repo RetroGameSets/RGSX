@@ -103,13 +103,13 @@ Télécharger et extraire la dernière release : [RGSX_full_latest.zip](https://
 
 ### Structure du menu pause
 
-**Menu racine** — Jeux, Langue, Contrôles, Affichage, Paramètres, Support, Réinitialiser les paramètres par défaut et Quitter.
+**Menu racine** — Clés API, Jeux, Langue, Contrôles, Affichage, Scrap, Paramètres, Support et Quitter.
 
-- **Jeux** : actualiser le catalogue, scanner les ROMs déjà présentes, ouvrir l'historique, afficher/masquer les systèmes non supportés et choisir les plateformes visibles.
+- **Jeux** : actualiser le catalogue, scanner les ROMs déjà présentes, ouvrir l'historique, afficher/masquer les systèmes non supportés, choisir les plateformes visibles et ouvrir **Importer/Exporter**. L'export écrit la liste des jeux téléchargés depuis la base locale dans `rgsx_downloaded_games_export.json`, dans le dossier de sauvegarde RGSX. Copiez ce fichier dans le même dossier sur un autre appareil, puis utilisez Importer pour mettre en file les jeux correspondants au catalogue local. Les jeux déjà téléchargés ou en attente, ainsi que ceux absents ou ambigus dans le catalogue local, sont ignorés.
 - **Contrôles** : consulter l'aide des commandes actuellement assignées ou remapper clavier/manette.
 - **Affichage** : choisir parmi huit grilles (3×3, 3×4, 4×3, 4×4, 5×4, 6×4, 6×6 ou 8×6), régler séparément la taille de police de l'interface et du pied de page, choisir la police (Pixel, Bell Centennial ou DejaVu Sans), le thème d'arrière-plan et le mode léger. Le choix du moniteur n'apparaît que si plusieurs écrans sont détectés ; le mode fenêtre/plein écran est réservé à Windows. Le menu permet aussi de masquer l'avertissement d'extension inconnue.
 - **Scrap** : modifier les identifiants ScreenScraper, ouvrir le Gestionnaire de médias et activer ou désactiver ScreenScraper (**Activer ScreenScraper** / **Désactiver ScreenScraper**). Quand il est désactivé, le Gestionnaire de médias est bloqué, les téléchargements en cours sont annulés et le panneau d'aperçu est masqué. Le choix est enregistré dans `screenscraper_disabled` de `rgsx_settings.json`.
-- **Paramètres** : musique, comportement des liens symboliques, extraction automatique, dossier ROMs, nombre maximal de téléchargements simultanés, statut des clés API, connexion au compte Archive.org et état des connexions. Le service Web au démarrage et le DNS personnalisé sont proposés sous Linux/Batocera.
+- **Paramètres** : musique, comportement des liens symboliques, extraction automatique, dossier ROMs, nombre maximal de téléchargements simultanés, statut des clés API, connexion au compte Archive.org, état des connexions et réinitialisation des paramètres par défaut. Le service Web au démarrage et le DNS personnalisé sont proposés sous Linux/Batocera.
 - **Support** : outils de diagnostic et génération d'une archive de support.
 - **Quitter** : quitter ou redémarrer RGSX. La langue se choisit directement depuis le menu racine.
 

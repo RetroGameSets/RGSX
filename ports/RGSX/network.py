@@ -19,6 +19,7 @@ except Exception:
 from config import OTA_VERSION_ENDPOINT,APP_FOLDER, UPDATE_FOLDER, OTA_UPDATE_ZIP, OTA_UPDATE_WINDOWS_ZIP
 from utils import sanitize_filename, extract_zip, extract_rar, extract_7z, handle_ps3, load_api_key_1fichier, load_api_key_alldebrid, normalize_platform_name, resolve_platform_folder, load_api_keys, get_clean_display_name, parse_torrent_download_url, load_games, get_disk_usage, try_chmod
 from archive_org import load_archive_org_cookie
+import theromdepot
 from history import save_history, check_history_write_access, get_history_write_status, history_lock, reload_history
 from display import show_toast
 import qbittorrent_backend
@@ -1089,6 +1090,18 @@ def _archive_org_auth_required_message() -> str:
         "Sign in from Settings > Archive.org account, or paste a current Cookie header "
         "into ArchiveOrgCookie.txt or Web Settings, then retry the download."
     )
+
+
+def _theromdepot_error_message(kind: str) -> str:
+    message_keys = {
+        "authentication_required": "theromdepot_auth_required",
+        "authentication_rejected": "theromdepot_auth_required",
+        "network": "theromdepot_network_error",
+        "http": "theromdepot_response_error",
+        "invalid_response": "theromdepot_response_error",
+        "storage": "theromdepot_storage_error",
+    }
+    return _(message_keys.get(kind, "theromdepot_response_error"))
 
 
 def _is_archive_org_login_response(response) -> bool:
@@ -3353,6 +3366,13 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
         nonlocal torrent_meta
         try:
             _check_history_access_before_download("download_rom")
+            theromdepot_download = theromdepot.is_theromdepot_url(original_history_url)
+            if theromdepot_download:
+                try:
+                    if not theromdepot.has_saved_session():
+                        raise theromdepot.TheRomDepotError("authentication_required")
+                except theromdepot.TheRomDepotError as exc:
+                    raise requests.HTTPError(_theromdepot_error_message(exc.kind)) from exc
             known_total_size = _lookup_known_game_size(platform, game_name, original_history_url)
             # IMPORTANT: Créer l'entrée dans config.history dès le début avec status "Downloading"
             # pour que l'interface web puisse afficher le téléchargement en cours
@@ -3438,7 +3458,11 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
             if not os.access(dest_dir, os.W_OK):
                 raise PermissionError(f"Pas de permission d'écriture dans {dest_dir}")
                 
-            sanitized_name = sanitize_filename(game_name)
+            sanitized_name = (
+                theromdepot.download_filename(game_name, original_history_url)
+                if theromdepot_download
+                else sanitize_filename(game_name)
+            )
             dest_path = os.path.join(dest_dir, f"{sanitized_name}")
             logger.info(f"Chemin destination: {dest_path}")
             _update_history_local_target(original_history_url, task_id, dest_path)
@@ -3544,6 +3568,11 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                 
                 session = requests.Session()
                 session.headers.update(headers)
+                if theromdepot_download:
+                    try:
+                        theromdepot.configure_download_session(session, original_history_url)
+                    except theromdepot.TheRomDepotError as exc:
+                        raise requests.HTTPError(_theromdepot_error_message(exc.kind)) from exc
                 
                 # Récupérer la taille du fichier pour vimm.net avant de commencer
                 vimm_file_size = 0
@@ -4115,9 +4144,21 @@ async def download_rom(url, platform, game_name, is_zip_non_supported=False, tas
                         error_msg = None
                         if last_status:
                             if last_status == 401:
-                                error_msg = _("network_auth_required").format(last_status) if _ else f"Authentication required (HTTP {last_status})"
+                                error_msg = (
+                                    _theromdepot_error_message("authentication_rejected")
+                                    if theromdepot_download
+                                    else _("network_auth_required").format(last_status)
+                                    if _
+                                    else f"Authentication required (HTTP {last_status})"
+                                )
                             elif last_status == 403:
-                                error_msg = _("network_access_denied").format(last_status) if _ else f"Access denied (HTTP {last_status})"
+                                error_msg = (
+                                    _theromdepot_error_message("authentication_rejected")
+                                    if theromdepot_download
+                                    else _("network_access_denied").format(last_status)
+                                    if _
+                                    else f"Access denied (HTTP {last_status})"
+                                )
                             elif last_status == 429 and 'vimm.net' in url:
                                 # Vimm.net limite apparemment à un seul téléchargement simultané par IP :
                                 # un 429 persistant après plusieurs tentatives est très probablement dû à

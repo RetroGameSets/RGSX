@@ -33,7 +33,7 @@ except Exception:
     pygame = None  # type: ignore
 
 # Version actuelle de l'application
-app_version = "2.7.2.2"
+app_version = "2.7.2.3"
 
 # Nombre de jours avant de proposer la mise à jour de la liste des jeux
 GAMELIST_UPDATE_DAYS = 1
@@ -250,6 +250,7 @@ MEDIA_QUEUE_PATH = os.path.join(SAVE_FOLDER, "rgsx_media_queue.json")
 
 # Local SQLite cache for the HTTPS catalog and user-specific state.
 DB_PATH = os.path.join(SAVE_FOLDER, "rgsx.sqlite3")
+DOWNLOADED_GAMES_EXPORT_PATH = os.path.join(SAVE_FOLDER, "rgsx_downloaded_games_export.json")
 
 # Public read-only catalog API.
 CATALOG_SYNC_URL = os.environ.get(
@@ -266,6 +267,7 @@ SCREENSCRAPER_PREVIEW_DELAY_SEC = float(os.environ.get("RGSX_SCREENSCRAPER_PREVI
 # ScreenScraper user account (Media Manager).
 SCREENSCRAPER_ACCOUNT_PATH = os.path.join(SAVE_FOLDER, "screenscraper_account.json")
 ARCHIVE_ORG_COOKIE_PATH = os.path.join(SAVE_FOLDER, "ArchiveOrgCookie.txt")
+THEROMDEPOT_SESSION_PATH = os.path.join(SAVE_FOLDER, "theromdepot_session.json")
 archive_org_auth_in_progress = False
 archive_org_input_username = ""
 archive_org_input_password = ""
@@ -273,6 +275,13 @@ archive_org_input_field = "username"
 archive_org_input_selected_key = (0, 0)
 archive_org_input_shift = False
 archive_org_input_return_state = "pause_api_keys_status"
+theromdepot_auth_in_progress = False
+theromdepot_input_username = ""
+theromdepot_input_password = ""
+theromdepot_input_field = "username"
+theromdepot_input_selected_key = (0, 0)
+theromdepot_input_shift = False
+theromdepot_input_return_state = "pause_api_keys_status"
 api_key_input_provider = ""
 api_key_input_value = ""
 api_key_input_selected_key = (0, 0)
@@ -612,6 +621,7 @@ global_sort_selected = 0  # Index selectionne dans le menu de tri global
 # Gestion des états du menu
 needs_redraw = False  # Indicateur si l'écran doit être redessiné
 selected_option = 0  # Index de l'option sélectionnée dans le menu
+pause_games_transfer_selection = 0
 previous_menu_state = None  # État précédent du menu pour navigation
 loading_progress = 0.0  # Progression du chargement initial (0.0 à 1.0)
 current_loading_system = ""  # Nom du système en cours de chargement

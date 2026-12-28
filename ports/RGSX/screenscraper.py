@@ -17,7 +17,7 @@ from sqlite_compat import sqlite3
 
 logger = logging.getLogger(__name__)
 
-SOURCE_SUFFIXES = {"Archive", "Archive.org", "LolRoms", "Torrent", "1Fichier", "Vimms", "EdgeEmu", "EdgeEmu.net"}
+SOURCE_SUFFIXES = {"Archive", "Archive.org", "LolRoms", "Torrent", "1Fichier", "Vimms", "EdgeEmu", "EdgeEmu.net", "TheRomDepot"}
 PLATFORM_ALIASES = {
     "Family Computer Disk System (Famicom)": "Family Computer Disk System",
     "Nintendo Famicom Disk System": "Family Computer Disk System",

@@ -22,6 +22,8 @@ PLATFORM_SOURCE_ALIASES = {
     "torrent": "Torrent",
     "1fichier": "1Fichier",
     "vimms": "Vimms",
+    "theromdepot": "TheRomDepot",
+    "theromdepot.com": "TheRomDepot",
 }
 
 SCHEMA_SQL = """

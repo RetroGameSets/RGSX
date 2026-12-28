@@ -3723,6 +3723,7 @@ def draw_controls(screen, menu_state, current_music_name=None, music_popup_start
             ("cancel", _("controls_cancel_back")),
         ],
     }
+    controls_map["theromdepot_input"] = controls_map["archive_org_input"]
 
     if (
         menu_state == "pause_api_keys_status"
@@ -4695,15 +4696,17 @@ def draw_pause_games_menu(screen, selected_index):
     
     # Filter platforms
     filter_txt = _("submenu_display_filter_platforms") if _ else "Show/Hide Platforms"
+    transfer_txt = _("menu_games_import_export") if _ else "Import/Export"
     
     back_txt = _("menu_back") if _ else "Back"
-    options = [update_txt, scan_txt, history_txt, unsupported_txt, filter_txt, back_txt]
+    options = [update_txt, scan_txt, history_txt, unsupported_txt, filter_txt, transfer_txt, back_txt]
     instruction_keys = [
         "instruction_games_update_cache",
         "instruction_games_scan_owned",
         "instruction_games_history",
         "instruction_display_show_unsupported",
         "instruction_display_filter_platforms",
+        "instruction_games_transfer_menu",
         "instruction_generic_back",
     ]
     key = instruction_keys[selected_index] if 0 <= selected_index < len(instruction_keys) else None
@@ -4712,6 +4715,31 @@ def draw_pause_games_menu(screen, selected_index):
         instruction_text = _(key)
     
     _draw_submenu_generic(screen, _("menu_games") if _ else "Games", options, selected_index, instruction_text)
+
+
+def draw_pause_games_transfer_menu(screen, selected_index):
+    export_txt = _("menu_games_export_downloads") if _ else "Export downloaded games"
+    import_txt = _("menu_games_import_downloads") if _ else "Import downloaded games"
+    back_txt = _("menu_back") if _ else "Back"
+    options = [export_txt, import_txt, back_txt]
+    instruction_keys = [
+        "instruction_games_export_downloads",
+        "instruction_games_import_downloads",
+        "instruction_generic_back",
+    ]
+    key = instruction_keys[selected_index] if 0 <= selected_index < len(instruction_keys) else None
+    instruction_text = _(key) if key else None
+    if key in {"instruction_games_export_downloads", "instruction_games_import_downloads"}:
+        instruction_text = instruction_text.format(os.path.basename(config.DOWNLOADED_GAMES_EXPORT_PATH))
+
+    _draw_submenu_generic(
+        screen,
+        _("menu_games_import_export") if _ else "Import/Export",
+        options,
+        selected_index,
+        instruction_text,
+    )
+
 
 def draw_pause_settings_menu(screen, selected_index):
     from rgsx_settings import get_auto_extract, get_roms_folder, get_max_simultaneous_downloads
@@ -4836,6 +4864,7 @@ def draw_pause_api_keys_status(screen, selected_index=0):
     rows.extend([
         ("screenscraper", "ScreenScraper", None, "account"),
         ("archive_org", "Archive.org", None, "archive"),
+        ("theromdepot", _("menu_theromdepot_account"), None, "theromdepot"),
     ])
 
     title_height = max(58, config.font.get_height() + 32)
@@ -4913,6 +4942,8 @@ def draw_pause_api_keys_status(screen, selected_index=0):
             value_text = f"****{str(value)[-4:]}" if value else ""
         elif kind == "archive":
             value_text = _("archive_org_cookie_present") if configured else ""
+        elif kind == "theromdepot":
+            value_text = _("theromdepot_session_present") if configured else ""
         else:
             username = str(getattr(config, "screenscraper_account_username", ""))
             value_text = f"{username} / ****" if configured and username else ""
@@ -6228,6 +6259,17 @@ def draw_archive_org_input(screen):
         "archive_org_email",
         "archive_org_password",
         "archive_org_input",
+    )
+
+
+def draw_theromdepot_input(screen):
+    """Edit TheRomDepot credentials without displaying or persisting the password."""
+    _draw_account_input(
+        screen,
+        "menu_theromdepot_account",
+        "theromdepot_username",
+        "theromdepot_password",
+        "theromdepot_input",
     )
 
 

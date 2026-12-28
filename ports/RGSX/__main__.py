@@ -942,6 +942,7 @@ async def main():
                 "pause_display_layout_menu",
                 "pause_display_font_menu",
                 "pause_games_menu",
+                "pause_games_transfer_menu",
                 "pause_scrap_menu",
                 "pause_settings_menu",
                 "pause_api_keys_status",
@@ -950,6 +951,7 @@ async def main():
                 "media_manager",
                 "screenscraper_input",
                 "archive_org_input",
+                "theromdepot_input",
                 "game_info",
                 "filter_platforms",
                 "display_menu",
@@ -1364,6 +1366,9 @@ async def main():
             elif config.menu_state == "pause_games_menu":
                 from display import draw_pause_games_menu
                 draw_pause_games_menu(screen, getattr(config, 'pause_games_selection', 0))
+            elif config.menu_state == "pause_games_transfer_menu":
+                from display import draw_pause_games_transfer_menu
+                draw_pause_games_transfer_menu(screen, getattr(config, 'pause_games_transfer_selection', 0))
             elif config.menu_state == "pause_scrap_menu":
                 from display import draw_pause_scrap_menu
                 draw_pause_scrap_menu(screen, getattr(config, 'pause_scrap_selection', 0))
@@ -1391,6 +1396,9 @@ async def main():
             elif config.menu_state == "archive_org_input":
                 from display import draw_archive_org_input
                 draw_archive_org_input(screen)
+            elif config.menu_state == "theromdepot_input":
+                from display import draw_theromdepot_input
+                draw_theromdepot_input(screen)
             elif config.menu_state == "filter_platforms":
                 from display import draw_filter_platforms_menu
                 draw_filter_platforms_menu(screen)

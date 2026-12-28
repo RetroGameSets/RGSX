@@ -103,13 +103,13 @@ Download and extract the latest release: [RGSX_full_latest.zip](https://github.c
 
 ### Pause Menu Structure
 
-**Root menu** — Games, Language, Controls, Display, Settings, Support, Reset Default Settings, and Quit.
+**Root menu** — API Keys, Games, Language, Controls, Display, Scrap, Settings, Support, and Quit.
 
-- **Games**: refresh the catalog, scan locally owned ROMs, open download history, show/hide unsupported systems, and choose visible platforms.
+- **Games**: refresh the catalog, scan locally owned ROMs, open download history, show/hide unsupported systems, choose visible platforms, and open **Import/Export**. Export writes the downloaded-games list from the local database to `rgsx_downloaded_games_export.json` in the RGSX save folder. Copy that file to the same folder on another device, then use Import to queue matching catalog games. Already downloaded or queued games, and games that are missing or ambiguous in the local catalog, are skipped.
 - **Controls**: view the currently mapped actions or remap keyboard/controller inputs.
 - **Display**: choose from eight grids (3×3, 3×4, 4×3, 4×4, 5×4, 6×4, 6×6, or 8×6), adjust UI and footer font sizes separately, choose a font (Pixel, Bell Centennial, or DejaVu Sans), background theme, and Light Mode. Monitor selection appears only when multiple displays are detected; window/fullscreen mode is Windows-only. You can also hide unknown-extension warnings.
 - **Scrap**: edit ScreenScraper credentials, open the Media Manager, and turn ScreenScraper on or off (**Enable ScreenScraper** / **Disable ScreenScraper**). While it is off, the Media Manager is blocked, running downloads are cancelled, and the preview panel is hidden. The choice is stored as `screenscraper_disabled` in `rgsx_settings.json`.
-- **Settings**: background music, symlink behavior, automatic extraction, ROM folder, maximum simultaneous downloads, API-key status, Archive.org account sign-in, and connection status. Web service at boot and Custom DNS are available on Linux/Batocera.
+- **Settings**: background music, symlink behavior, automatic extraction, ROM folder, maximum simultaneous downloads, API-key status, Archive.org account sign-in, connection status, and reset default settings. Web service at boot and Custom DNS are available on Linux/Batocera.
 - **Support**: diagnostic tools and support archive generation.
 - **Quit**: quit or restart RGSX. Language selection is directly in the root menu.
 
